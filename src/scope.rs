@@ -92,7 +92,7 @@ pub enum WorkError {
     /// The work returned this error.
     #[error("work failed: {0}")]
     Failed(#[source] SharedError),
-    /// The work panicked.
+    /// The work panicked, or converting the error it returned did.
     #[error("work panicked: {0}")]
     Panicked(Arc<str>),
     /// A started future was dropped by an abort.
@@ -119,7 +119,7 @@ pub struct WorkCounters {
     pub completed: u64,
     /// Work that returned an error.
     pub failed: u64,
-    /// Work that panicked.
+    /// Work that panicked, or whose error panicked while it was converted.
     pub panicked: u64,
     /// Started work whose future was dropped by an abort.
     pub aborted: u64,
@@ -532,10 +532,15 @@ impl<T> WorkDone<T> {
     }
 }
 
+/// Converting the error runs user code after the containment around the work
+/// has ended. A panic in it counts as the work's own.
 fn work_result<T, E: Into<BoxError>>(outcome: Result<Result<T, E>, Lost>) -> Result<T, WorkError> {
     match outcome {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(WorkError::Failed(Arc::from(error.into()))),
+        Ok(Err(error)) => Err(match catch_unwind(AssertUnwindSafe(|| error.into())) {
+            Ok(error) => WorkError::Failed(Arc::from(error)),
+            Err(payload) => WorkError::Panicked(panic_message(payload)),
+        }),
         Err(Lost::Panicked(message)) => Err(WorkError::Panicked(message)),
         Err(Lost::Aborted) => Err(WorkError::Aborted),
         Err(Lost::Cancelled) => Err(WorkError::Cancelled),
