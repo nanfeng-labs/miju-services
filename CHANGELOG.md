@@ -4,6 +4,8 @@
 
 - fix: contain the destructor of a panic payload ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
 
+- fix: contain a panicking work error conversion ([#32](https://github.com/nanfeng-labs/miju-services/pull/32))
+
 ## [0.3.0]
 
 - bump: to v0.3.0 ([#28](https://github.com/nanfeng-labs/miju-services/pull/28))

@@ -93,6 +93,19 @@ impl Drop for PanicsOnDrop {
     }
 }
 
+/// An error that cannot become a [`BoxError`]: converting it panics.
+struct PanicsOnConversion;
+
+impl From<PanicsOnConversion> for BoxError {
+    fn from(_: PanicsOnConversion) -> Self {
+        panic!("conversion panic under test");
+    }
+}
+
+fn is_conversion_panic(error: &WorkError) -> bool {
+    matches!(error, WorkError::Panicked(message) if &**message == "conversion panic under test")
+}
+
 /// Ready at once, but keeps its capture until the future itself is dropped.
 /// The flag is set when the future is first polled, that is, when the work starts.
 struct Keeps<C, T>(Option<C>, Option<T>, Arc<AtomicBool>);
@@ -404,6 +417,83 @@ async fn panics_are_contained_attributed_and_never_block_release() {
     );
 }
 
+// The work returned an error; what panics is the conversion of that error,
+// which runs outside the future's poll.
+#[tokio::test]
+async fn a_panicking_error_conversion_resolves_the_handle_and_frees_the_slot() {
+    let (app, ctx) = owner(Spec::new("owner").capacity(NonZeroUsize::new(1).unwrap())).await;
+    let work = ctx
+        .spawn("unconvertible", async { Err::<(), _>(PanicsOnConversion) })
+        .unwrap();
+    let error = bounded(work).await.unwrap_err();
+    assert!(is_conversion_panic(&error), "{error:?}");
+
+    // The only slot is free again.
+    let next = ctx
+        .spawn("next", async { Ok::<_, BoxError>(5_u8) })
+        .unwrap();
+    assert_eq!(bounded(next).await.unwrap(), 5);
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            completed: 1,
+            panicked: 1,
+            ..WorkCounters::default()
+        }
+    );
+    let [fault] = service.recent_faults.as_slice() else {
+        panic!("expected one fault: {:?}", service.recent_faults);
+    };
+    assert_eq!(fault.label.name(), "unconvertible");
+    assert!(is_conversion_panic(&fault.error), "{fault:?}");
+    assert!(
+        report.is_success(),
+        "a contained panic in ordinary work does not fail the lifecycle"
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_error_conversion_in_blocking_work_is_contained_as_well() {
+    let (app, ctx) = owner(Spec::new("owner").capacity(NonZeroUsize::new(1).unwrap())).await;
+    let work = ctx
+        .spawn_blocking("unconvertible", || Err::<(), _>(PanicsOnConversion))
+        .unwrap();
+    let error = bounded(work).await.unwrap_err();
+    assert!(is_conversion_panic(&error), "{error:?}");
+
+    // The pool thread releases its count right after it hands the result over.
+    let next = bounded(async {
+        loop {
+            match ctx.spawn_blocking("next", || Ok::<_, BoxError>(5_u8)) {
+                Ok(next) => break next.await,
+                Err(Rejected::Full) => tokio::time::sleep(Duration::from_millis(1)).await,
+                Err(rejected) => panic!("{rejected}"),
+            }
+        }
+    });
+    assert_eq!(next.await.unwrap(), 5);
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            completed: 1,
+            panicked: 1,
+            ..WorkCounters::default()
+        }
+    );
+    let [fault] = service.recent_faults.as_slice() else {
+        panic!("expected one fault: {:?}", service.recent_faults);
+    };
+    assert_eq!(fault.label.name(), "unconvertible");
+    assert!(is_conversion_panic(&fault.error), "{fault:?}");
+    assert!(report.is_success());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn started_blocking_work_keeps_shutdown_pending_until_it_returns() {
     let (app, ctx) = owner("owner".into()).await;
@@ -549,6 +639,37 @@ async fn critical_work_fails_its_service_and_stops_the_application() {
     assert!(
         matches!(failures.as_slice(), [Failure::Work(fault)] if fault.label.name() == "calibration"),
         "{failures:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_panicking_error_conversion_in_critical_work_fails_its_service() {
+    let (app, ctx) = owner("owner".into()).await;
+    // Nobody awaits it, and no stop is requested.
+    drop(
+        ctx.spawn(critical("calibration"), async {
+            Err::<(), _>(PanicsOnConversion)
+        })
+        .unwrap(),
+    );
+    let report = bounded(app.wait()).await.unwrap();
+    assert!(!report.is_success());
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            panicked: 1,
+            ..WorkCounters::default()
+        }
+    );
+    assert!(
+        matches!(
+            service.failures.as_slice(),
+            [Failure::Work(fault)]
+                if fault.label.name() == "calibration" && is_conversion_panic(&fault.error)
+        ),
+        "{:?}",
+        service.failures
     );
 }
 
