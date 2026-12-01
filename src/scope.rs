@@ -11,7 +11,7 @@ pub use crate::{gate::Rejected, registry::Kind};
 
 use crate::{
     BoxError, SharedError,
-    contain::{drop_contained, panic_message},
+    contain::{drop_contained, panic_message, release_contained},
     gate::Gate,
     registry::{Key, Listed, Registry},
     slot,
@@ -629,7 +629,7 @@ where
     F: Future,
     D: Done<F::Output>,
 {
-    let release_panic = catch_unwind(AssertUnwindSafe(|| future.set(None))).is_err();
+    let release_panic = release_contained(|| future.set(None));
     done.finish(outcome, release_panic);
 }
 
