@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- fix: contain the destructor of a panic payload ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
+
 ## [0.3.0]
 
 - bump: to v0.3.0 ([#28](https://github.com/nanfeng-labs/miju-services/pull/28))
