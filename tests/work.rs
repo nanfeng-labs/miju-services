@@ -7,9 +7,11 @@ use miju_services::{
     scope::{Kind, WorkCounters},
 };
 use std::{
+    fmt,
     future::Future,
     io,
     num::NonZeroUsize,
+    panic::panic_any,
     pin::Pin,
     sync::{
         Arc, Barrier,
@@ -831,4 +833,192 @@ async fn rejected_and_cancelled_captures_may_reenter_the_scope() {
     assert!(matches!(bounded(work).await, Err(WorkError::Cancelled)));
     assert!(cancelled.load(SeqCst));
     assert!(bounded(app.wait()).await.unwrap().is_success());
+}
+
+/// Panics when dropped, with a payload that does the same one time fewer.
+#[derive(Debug)]
+struct PanicChain(u8);
+
+impl Drop for PanicChain {
+    fn drop(&mut self) {
+        if self.0 > 0 && !std::thread::panicking() {
+            panic_any(PanicChain(self.0 - 1));
+        }
+    }
+}
+
+impl fmt::Display for PanicChain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("panic chain under test")
+    }
+}
+
+impl std::error::Error for PanicChain {}
+
+// Dropping the payload of a contained panic runs user code as well.
+#[tokio::test]
+async fn a_panic_payload_that_panics_on_drop_does_not_lose_the_works_ending() {
+    let (app, ctx) = owner(Spec::new("owner").capacity(NonZeroUsize::new(1).unwrap())).await;
+    let kept = ctx
+        .spawn(
+            "kept",
+            Keeps(Some(PanicChain(2)), Some(3_u8), Arc::default()),
+        )
+        .unwrap();
+    assert_eq!(bounded(kept).await.unwrap(), 3);
+
+    // The only slot is free again.
+    let next = ctx
+        .spawn("next", async { Ok::<_, BoxError>(5_u8) })
+        .unwrap();
+    assert_eq!(bounded(next).await.unwrap(), 5);
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    assert_eq!(
+        report.service("owner").unwrap().work,
+        WorkCounters {
+            completed: 2,
+            release_panics: 1,
+            ..WorkCounters::default()
+        }
+    );
+    assert!(report.is_success());
+}
+
+#[tokio::test]
+async fn aborted_work_is_recorded_when_its_panic_payload_panics_on_drop() {
+    let (app, ctx) = owner(Spec::new("owner").capacity(NonZeroUsize::new(1).unwrap())).await;
+    let (started, has_started) = oneshot::channel();
+    let aborted = ctx
+        .spawn("aborted", async move {
+            let _capture = PanicChain(2);
+            let _ = started.send(());
+            std::future::pending::<Result<(), BoxError>>().await
+        })
+        .unwrap();
+    bounded(has_started).await.unwrap();
+    aborted.abort();
+    assert!(matches!(bounded(aborted).await, Err(WorkError::Aborted)));
+
+    let next = ctx
+        .spawn("next", async { Ok::<_, BoxError>(5_u8) })
+        .unwrap();
+    assert_eq!(bounded(next).await.unwrap(), 5);
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            completed: 1,
+            aborted: 1,
+            release_panics: 1,
+            ..WorkCounters::default()
+        }
+    );
+    let [fault] = service.recent_faults.as_slice() else {
+        panic!("expected one fault: {:?}", service.recent_faults);
+    };
+    assert_eq!(fault.label.name(), "aborted");
+    assert!(matches!(fault.error, WorkError::Aborted), "{fault:?}");
+    assert!(report.is_success());
+}
+
+#[tokio::test]
+async fn an_unclaimed_result_is_counted_when_its_panic_payload_panics_on_drop() {
+    let (app, ctx) = owner("owner".into()).await;
+    let (go, wait) = oneshot::channel::<()>();
+    drop(
+        ctx.spawn("unclaimed", async move {
+            let _ = wait.await;
+            Ok::<_, BoxError>(PanicChain(2))
+        })
+        .unwrap(),
+    );
+    go.send(()).unwrap();
+    let report = bounded(app.shutdown()).await.unwrap();
+    assert_eq!(
+        report.service("owner").unwrap().work,
+        WorkCounters {
+            completed: 1,
+            release_panics: 1,
+            ..WorkCounters::default()
+        }
+    );
+    assert!(report.is_success());
+}
+
+#[tokio::test]
+async fn an_evicted_fault_does_not_lose_the_ending_of_the_work_that_evicts_it() {
+    const KEPT: u64 = 64;
+    let (app, ctx) = owner("owner".into()).await;
+    let oldest = ctx
+        .spawn("oldest", async { Err::<(), _>(PanicChain(2)) })
+        .unwrap();
+    // The fault then holds the only reference to the error.
+    drop(bounded(oldest).await);
+    for _ in 1..KEPT {
+        let failed = ctx
+            .spawn("fails", async { Err::<(), _>(io::Error::other("fault")) })
+            .unwrap();
+        assert!(bounded(failed).await.is_err());
+    }
+
+    let evicts = ctx
+        .spawn("evicts", async { Err::<(), _>(io::Error::other("fault")) })
+        .unwrap();
+    assert!(matches!(bounded(evicts).await, Err(WorkError::Failed(_))));
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            failed: KEPT + 1,
+            release_panics: 1,
+            ..WorkCounters::default()
+        }
+    );
+    assert_eq!(service.recent_faults.len() as u64, KEPT);
+    assert_eq!(service.recent_faults[0].label.name(), "fails");
+    assert_eq!(service.recent_faults.last().unwrap().label.name(), "evicts");
+    assert!(report.is_success());
+}
+
+#[tokio::test]
+async fn work_that_panics_is_reported_as_panicked_whatever_its_payload_does() {
+    let (app, ctx) = owner("owner".into()).await;
+    let task = ctx
+        .spawn("task", async {
+            if std::hint::black_box(true) {
+                panic_any(PanicChain(2));
+            }
+            Ok::<_, BoxError>(())
+        })
+        .unwrap();
+    let task = bounded(task).await;
+    assert!(matches!(task, Err(WorkError::Panicked(_))), "{task:?}");
+
+    let blocking = ctx
+        .spawn_blocking("blocking", || -> Result<(), BoxError> {
+            panic_any(PanicChain(2))
+        })
+        .unwrap();
+    let blocking = bounded(blocking).await;
+    assert!(
+        matches!(blocking, Err(WorkError::Panicked(_))),
+        "{blocking:?}"
+    );
+
+    let report = bounded(app.shutdown()).await.unwrap();
+    let service = report.service("owner").unwrap();
+    assert_eq!(
+        service.work,
+        WorkCounters {
+            panicked: 2,
+            ..WorkCounters::default()
+        }
+    );
+    assert_eq!(service.recent_faults.len(), 2);
+    assert!(report.is_success());
 }
