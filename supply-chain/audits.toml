@@ -48,3 +48,21 @@ who = "Codex (AI-assisted review)"
 criteria = "safe-to-deploy"
 delta = "0.2.18 -> 0.2.19"
 notes = "Reviewed the checksum-verified crates.io package delta. The pinned destructor macro checks the receiver type and conditionally compiled Drop implementations, and rejects project_replace with PinnedDrop. The generated destructor still pins its receiver once and passes it to the private drop function. Runtime dependencies and the Rust requirement are unchanged."
+
+[[audits.serde]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "The facade pins the reviewed serde_core release and raises its Rust minimum to 1.71. The build script drops obsolete compiler checks. Flattened-field matching uses Option::is_some_and on the same field names."
+
+[[audits.serde_core]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "The Rust minimum advances to 1.71. C string implementations use core and alloc, and atomic implementations are gated by the target atomic width. The build script drops pre-1.71 compiler probes. No new dependencies or unsafe operations."
+
+[[audits.serde_derive]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "The generated inherent impls for remote types omit the automatically_derived attribute. Macro dependencies and the Rust minimum are unchanged."
