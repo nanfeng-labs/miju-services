@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- fix(deps): replace yanked Serde 1.0.229 with 1.0.230 ([#35](https://github.com/nanfeng-labs/miju-services/pull/35))
 - deps: update pin-project-lite to 0.2.19 ([#34](https://github.com/nanfeng-labs/miju-services/pull/34))
 - fix: contain the destructor of a panic payload ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
 
