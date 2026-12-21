@@ -16,8 +16,8 @@ jobs:
   prepare:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.actor != 'dependabot[bot]'
+      github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'app/dependabot' &&
+      github.actor != 'dependabot[bot]' && github.actor != 'app/dependabot'
     permissions:
       contents: write
       pull-requests: write
@@ -28,7 +28,7 @@ jobs:
   title:
     name: pr-title
     needs: prepare
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'app/dependabot' }}
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -50,7 +50,7 @@ jobs:
           title = pr["title"]
           if not title.strip() or any(char in title for char in ("\n", "\r", "\0")):
               sys.exit("PR title must be a nonempty single line")
-          if pr["user"]["login"] == "dependabot[bot]":
+          if pr["user"]["login"] in {"dependabot[bot]", "app/dependabot"}:
               print("Dependabot title accepted without a PR-number reference")
               sys.exit(0)
           matches = list(re.finditer(r"(?<!\w)#([1-9][0-9]*)(?![0-9A-Za-z_.])", title))
@@ -65,7 +65,7 @@ jobs:
   content:
     name: pr-content
     needs: prepare
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'app/dependabot' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -75,7 +75,7 @@ jobs:
         if: needs.prepare.result == 'failure'
         run: exit 1
       - name: pr-changelog
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        if: github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.user.login != 'app/dependabot'
         uses: dangoslen/changelog-enforcer@v3
         with:
           skipLabels: skip-changelog
