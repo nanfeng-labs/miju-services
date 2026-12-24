@@ -121,6 +121,82 @@ async fn an_explicit_health_declaration_survives_ready() {
 }
 
 #[tokio::test]
+async fn wait_for_starts_with_the_current_status_and_sees_later_ones() {
+    let (send, receive) = oneshot::channel();
+    let mut app = App::new();
+    app.service_fn("device", |ctx| async move {
+        let _ = send.send(ctx.clone());
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    let ctx = bounded(receive).await.unwrap();
+    let ready = bounded(app.wait_for(|status| status.ready)).await;
+    assert_eq!(ready, Some(app.status()));
+    assert_eq!(bounded(app.wait_for(|_| true)).await, ready);
+
+    let degraded = app.wait_for(|status| status.health == Health::Degraded);
+    tokio::pin!(degraded);
+    assert!(
+        timeout(Duration::from_millis(50), &mut degraded)
+            .await
+            .is_err()
+    );
+    ctx.set_health(Health::Degraded);
+    let status = bounded(degraded).await.unwrap();
+    assert_eq!((status.phase, status.ready), (Phase::Running, false));
+    assert!(bounded(app.shutdown()).await.unwrap().is_success());
+}
+
+#[tokio::test]
+async fn wait_for_reports_an_end_that_came_before_the_wait() {
+    let mut app = App::new();
+    app.service_fn("device", idle);
+    let app = app.start().unwrap();
+    bounded(app.ready()).await.unwrap();
+    let seen = app.status();
+    let waiting = tokio::spawn({
+        let observer = app.observer();
+        async move {
+            observer
+                .wait_for(|status| status.health == Health::Degraded)
+                .await
+        }
+    });
+    bounded(app.shutdown()).await.unwrap();
+
+    let last = bounded(app.wait_for(|now| *now != seen)).await.unwrap();
+    assert_eq!(last.phase, Phase::Terminated);
+    assert_eq!(bounded(app.wait_for(|now| *now != last)).await, None);
+    assert_eq!(bounded(waiting).await.unwrap(), None);
+}
+
+#[test]
+fn wait_for_ends_when_the_driver_is_lost() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    };
+    let hosting = runtime();
+    let app = hosting.block_on(async {
+        let mut app = App::new();
+        app.service_fn("device", idle);
+        let app = app.start().unwrap();
+        bounded(app.ready()).await.unwrap();
+        app
+    });
+    let mut seen = app.status();
+    drop(hosting);
+    runtime().block_on(async {
+        while let Some(now) = bounded(app.wait_for(|now| *now != seen)).await {
+            seen = now;
+        }
+    });
+    assert_eq!(seen.phase, Phase::Lost);
+}
+
+#[tokio::test]
 async fn stop_withdraws_readiness_at_once_and_is_only_a_request() {
     let mut app = App::new();
     app.service("idle", idle);

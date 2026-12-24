@@ -235,12 +235,48 @@ impl Observer {
         self.core.snapshot()
     }
 
-    /// Resolves when the status next changes.
+    /// Resolves when the status next changes after this wait is first polled.
+    ///
+    /// A change between reading the status and waiting is not reported, so a loop
+    /// over `changed` can miss the last one and wait forever. To follow the
+    /// status, use [`wait_for`](Self::wait_for).
     pub async fn changed(&self) -> Status {
         let mut published = self.core.published.subscribe();
         published.mark_unchanged();
         let _ = published.changed().await;
         self.status()
+    }
+
+    /// Resolves with the first status that satisfies `condition`, starting with
+    /// the current one, or with `None` if the application ends without one.
+    ///
+    /// A status that is replaced before the wait sees it is skipped; the latest
+    /// never is. To follow the status, wait for one that differs from the last
+    /// one seen. The loop ends after [`Phase::Terminated`] or [`Phase::Lost`]:
+    ///
+    /// ```
+    /// # async fn follow(observer: miju_services::Observer) {
+    /// let mut seen = observer.status();
+    /// while let Some(now) = observer.wait_for(|now| *now != seen).await {
+    ///     println!("{:?} -> {:?}", seen.phase, now.phase);
+    ///     seen = now;
+    /// }
+    /// # }
+    /// ```
+    pub async fn wait_for(&self, mut condition: impl FnMut(&Status) -> bool) -> Option<Status> {
+        let mut published = self.core.published.subscribe();
+        loop {
+            let status = published.borrow_and_update().status;
+            if condition(&status) {
+                return Some(status);
+            }
+            // Nothing follows these two, so waiting on would never end.
+            if matches!(status.phase, Phase::Terminated | Phase::Lost)
+                || published.changed().await.is_err()
+            {
+                return None;
+            }
+        }
     }
 
     /// Resolves when the application is ready, or with the reason it will not
@@ -343,6 +379,11 @@ impl AppHandle {
     /// See [`Observer::changed`].
     pub async fn changed(&self) -> Status {
         self.observer().changed().await
+    }
+
+    /// See [`Observer::wait_for`].
+    pub async fn wait_for(&self, condition: impl FnMut(&Status) -> bool) -> Option<Status> {
+        self.observer().wait_for(condition).await
     }
 
     /// See [`Observer::ready`].
