@@ -29,7 +29,7 @@ const LISTED: usize = 64;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Published {
     pub(crate) status: Status,
-    /// A required service has failed.
+    /// The stop was caused by a required service's failure. Set only with it.
     pub(crate) required_failed: bool,
 }
 
@@ -82,17 +82,31 @@ impl Core {
 
     /// Record the request once, withdraw readiness at once, wake the driver.
     pub(crate) fn request_stop(&self) {
+        self.stop_for(false);
+    }
+
+    /// Stop because a required service failed. The cause is published together
+    /// with the stop, so no observer sees a stop without it.
+    pub(crate) fn stop_after_required_failure(&self) {
+        self.stop_for(true);
+    }
+
+    fn stop_for(&self, required_failed: bool) {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
         self.published.send_if_modified(|published| {
+            let before = *published;
             let status = &mut published.status;
-            let before = *status;
             status.ready = false;
             if matches!(status.phase, Phase::Starting | Phase::Running) {
                 status.phase = Phase::Stopping;
             }
-            before != *status
+            if required_failed {
+                status.health = Health::Unhealthy;
+                published.required_failed = true;
+            }
+            before != *published
         });
         self.wake();
     }
