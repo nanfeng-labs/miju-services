@@ -168,14 +168,18 @@ impl Core {
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
+        let status = self.status();
+        // Services first: their code may register a cleanup action and then be
+        // released. The other order could miss both.
+        let services = self
+            .services
+            .iter()
+            .map(|cell| Self::service_snapshot(cell))
+            .collect();
         let (cleanup, current_cleanup, pending_cleanup) = self.cleanup.observe();
         Snapshot {
-            status: self.status(),
-            services: self
-                .services
-                .iter()
-                .map(|cell| Self::service_snapshot(cell))
-                .collect(),
+            status,
+            services,
             cleanup,
             current_cleanup,
             pending_cleanup,

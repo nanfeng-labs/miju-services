@@ -1514,3 +1514,75 @@ async fn a_provider_ending_after_the_application_stop_is_not_exited_early() {
         "orderly stop reported as failure: {report}"
     );
 }
+
+#[test]
+fn a_snapshot_never_reports_zero_outstanding_while_cleanup_is_pending() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    };
+    const ACTIONS: usize = 50_000;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let undercounts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let registered = Arc::new(AtomicBool::new(false));
+    runtime.block_on(async {
+        let mut app = App::new();
+        {
+            let (ran, registered) = (ran.clone(), registered.clone());
+            app.service_fn(Spec::new("owner").finite(), move |ctx| async move {
+                for _ in 0..ACTIONS {
+                    let ran = ran.clone();
+                    ctx.defer("close", async move {
+                        ran.fetch_add(1, SeqCst);
+                        Ok::<(), BoxError>(())
+                    })
+                    .map_err(|_| "rejected")?;
+                }
+                registered.store(true, SeqCst);
+                // Give the observer time to start spinning before the drain.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(())
+            });
+        }
+        let handle = app.start().unwrap();
+        let observer = handle.observer();
+        let spinner = {
+            let (ran, undercounts, done, registered) = (
+                ran.clone(),
+                undercounts.clone(),
+                done.clone(),
+                registered.clone(),
+            );
+            std::thread::spawn(move || {
+                while !done.load(SeqCst) {
+                    // Only once every action is registered: before that,
+                    // an empty count can be true.
+                    if !registered.load(SeqCst) {
+                        continue;
+                    }
+                    let total = observer.snapshot().outstanding_total();
+                    let finished = ran.load(SeqCst);
+                    if total == 0 && finished < ACTIONS {
+                        undercounts.fetch_add(1, SeqCst);
+                    }
+                }
+            })
+        };
+        let report = handle.wait().await.unwrap();
+        done.store(true, SeqCst);
+        spinner.join().unwrap();
+        assert!(report.is_success());
+    });
+    assert_eq!(ran.load(SeqCst), ACTIONS);
+    assert_eq!(
+        undercounts.load(SeqCst),
+        0,
+        "snapshots reported nothing outstanding while cleanup actions had not run"
+    );
+}
