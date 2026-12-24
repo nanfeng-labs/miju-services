@@ -615,6 +615,50 @@ async fn one_handle_can_abort_its_own_work() {
 }
 
 #[tokio::test]
+async fn only_a_forced_abort_of_critical_work_fails_its_service() {
+    for forced in [false, true] {
+        let (send, receive) = oneshot::channel();
+        let mut app = App::new();
+        app.shutdown_grace(SOON);
+        app.service_fn("owner", move |ctx| async move {
+            let _ = send.send(ctx.clone());
+            ctx.ready();
+            ctx.stopping().await;
+            Ok(())
+        });
+        let app = app.start().unwrap();
+        let ctx = bounded(receive).await.unwrap();
+        bounded(app.ready()).await.unwrap();
+        let (started, has_started) = oneshot::channel();
+        let work = ctx
+            .spawn(critical("listener"), async move {
+                let _ = started.send(());
+                std::future::pending::<Result<(), BoxError>>().await
+            })
+            .unwrap();
+        bounded(has_started).await.unwrap();
+        if forced {
+            app.stop();
+        } else {
+            work.abort();
+        }
+        assert!(matches!(bounded(work).await, Err(WorkError::Aborted)));
+        if !forced {
+            // The service keeps running and can replace the work it aborted.
+            let replacement = ctx.spawn(critical("listener"), async { Ok::<_, BoxError>(7) });
+            assert_eq!(bounded(replacement.unwrap()).await.unwrap(), 7);
+            tokio::time::sleep(SOON).await;
+            assert!(app.status().ready);
+        }
+        let report = bounded(app.shutdown()).await.unwrap();
+        let service = report.service("owner").unwrap();
+        assert_eq!(service.work.aborted, 1);
+        assert_eq!(service.forced, forced);
+        assert_eq!(service.failures.len(), usize::from(forced));
+    }
+}
+
+#[tokio::test]
 async fn critical_work_fails_its_service_and_stops_the_application() {
     let (send, receive) = oneshot::channel();
     let mut app = App::new();

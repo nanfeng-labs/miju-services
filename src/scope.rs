@@ -453,7 +453,13 @@ impl Scope {
 impl ScopeInner {
     /// Count one ending and remember its fault. Wakes the driver only for a
     /// critical fault: an ordinary completion is not a lifecycle event.
-    fn record(&self, label: &Label, error: Option<&WorkError>, release_panic: bool) {
+    fn record(
+        &self,
+        label: &Label,
+        error: Option<&WorkError>,
+        owner_abort: bool,
+        release_panic: bool,
+    ) {
         let counters = &self.counters;
         let counter = match error {
             None => &counters.completed,
@@ -469,7 +475,13 @@ impl ScopeInner {
         let Some(error) = error else {
             return;
         };
-        let critical = label.is_critical() && !matches!(error, WorkError::Cancelled);
+        let failed = match error {
+            WorkError::Failed(_) | WorkError::Panicked(_) => true,
+            // The owner may drop its own work, unless the abort pass came to it.
+            WorkError::Aborted => !owner_abort || self.forced.load(Ordering::Acquire),
+            WorkError::Cancelled => false,
+        };
+        let critical = label.is_critical() && failed;
         let fault = Fault {
             label: label.clone(),
             error: error.clone(),
@@ -519,7 +531,14 @@ impl<T> WorkDone<T> {
     /// Record the ending, hand the result over, then release the lease.
     fn publish(self, result: Result<T, WorkError>, release_panic: bool) {
         let scope = &self.lease.scope;
-        scope.record(&self.label, result.as_ref().err(), release_panic);
+        let owner_abort =
+            matches!(result, Err(WorkError::Aborted)) && self.sender.abort_requested();
+        scope.record(
+            &self.label,
+            result.as_ref().err(),
+            owner_abort,
+            release_panic,
+        );
         // Offer the result. One nobody holds is dropped before the release.
         let unclaimed = self.sender.complete(result);
         if drop_contained(unclaimed) {
@@ -734,8 +753,10 @@ pub struct Work<T> {
 
 impl<T> Work<T> {
     /// Ask this one work item to stop being polled. Blocking work that has
-    /// started is not affected.
+    /// started is not affected. Aborting [`critical`] work this way does not
+    /// fail its service.
     pub fn abort(&self) {
+        self.receiver.request_abort();
         self.abort.abort();
     }
 }
@@ -816,5 +837,39 @@ mod tests {
         })
         .await
         .expect("the aborted task never released its count");
+    }
+
+    fn pending_critical_work(scope: &Scope) -> Work<()> {
+        scope
+            .spawn(
+                critical("listener"),
+                std::future::pending::<Result<(), BoxError>>(),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_owner_abort_does_not_hide_a_forced_one() {
+        let scope = Scope::new(8, Handle::current(), Arc::new(Notify::new()));
+        let work = pending_critical_work(&scope);
+        tokio::task::yield_now().await;
+        scope.stop();
+        scope.abort();
+        work.abort();
+        assert!(matches!(work.await, Err(WorkError::Aborted)));
+        assert!(scope.critical_fault().is_some());
+    }
+
+    #[test]
+    fn critical_work_lost_with_its_runtime_is_a_fault() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let scope = Scope::new(8, runtime.handle().clone(), Arc::new(Notify::new()));
+        let _work = pending_critical_work(&scope);
+        runtime.block_on(tokio::task::yield_now());
+        drop(runtime);
+        assert_eq!(scope.counters().aborted, 1);
+        assert!(scope.critical_fault().is_some());
     }
 }
