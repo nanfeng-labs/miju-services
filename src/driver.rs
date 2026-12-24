@@ -338,8 +338,20 @@ impl Driver {
         for slot in &mut self.slots {
             if let Some(entry) = slot.entry.take() {
                 // Never invoked: its captures are released and it counts as drained.
-                drop_contained(entry);
-                slot.cell.state().not_started = true;
+                let release_panic = drop_contained(entry);
+                let mut state = slot.cell.state();
+                state.not_started = true;
+                if release_panic {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!(
+                        service = %slot.cell.name,
+                        required = slot.cell.required,
+                        failure = ?Failure::ReleasePanic,
+                        "service failure recorded",
+                    );
+                    state.failures.push(Failure::ReleasePanic);
+                }
+                drop(state);
                 slot.cell.scope.close();
             }
         }

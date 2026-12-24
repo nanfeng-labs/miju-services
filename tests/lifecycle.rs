@@ -1514,3 +1514,40 @@ async fn a_provider_ending_after_the_application_stop_is_not_exited_early() {
         "orderly stop reported as failure: {report}"
     );
 }
+
+#[tokio::test]
+async fn a_destructor_panic_in_a_service_that_never_started_is_reported() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("capture panicked on drop");
+        }
+    }
+    for required in [true, false] {
+        let mut app = App::new();
+        app.service_fn("provider", |ctx| async move {
+            // Never ready, so the consumer still waits when the stop arrives.
+            ctx.stopping().await;
+            Ok(())
+        });
+        let capture = PanicsOnDrop;
+        let mut consumer = Spec::new("consumer").after("provider");
+        if !required {
+            consumer = consumer.optional();
+        }
+        app.service_fn(consumer, move |_ctx| {
+            let _capture = capture;
+            async { Ok(()) }
+        });
+        let handle = app.start().unwrap();
+        tokio::task::yield_now().await;
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let consumer = report.service("consumer").unwrap();
+        assert!(matches!(consumer.outcome, Some(Outcome::NotStarted)));
+        assert!(matches!(consumer.failures[..], [Failure::ReleasePanic]));
+        assert_eq!(report.is_success(), !required);
+    }
+}
