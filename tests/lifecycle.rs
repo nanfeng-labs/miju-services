@@ -250,6 +250,58 @@ async fn a_required_failure_or_natural_completion_ends_the_application_without_a
     );
 }
 
+/// The stop pass is held in user code: the cause is there with the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_required_failure_before_readiness_is_the_reason_ready_reports() {
+    struct HeldDrop(mpsc::Receiver<()>);
+    impl Drop for HeldDrop {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(Duration::from_secs(5));
+        }
+    }
+    let (release, held) = mpsc::channel();
+    let capture = HeldDrop(held);
+    let mut app = App::new();
+    app.service_fn("device", |_ctx| async {
+        Err::<(), BoxError>("device unavailable".into())
+    });
+    app.service_fn(Spec::new("dependent").after("device"), move |ctx| {
+        let _capture = capture;
+        idle(ctx)
+    });
+    let app = app.start().unwrap();
+    let outcome = bounded(app.ready()).await;
+    let Err(NotReady::Failed(snapshot)) = outcome else {
+        panic!("the required failure came first: {outcome:?}");
+    };
+    assert_eq!(snapshot.service("device").unwrap().failures.len(), 1);
+    assert_eq!(
+        (app.status().phase, app.status().health),
+        (Phase::Stopping, Health::Unhealthy)
+    );
+    release.send(()).unwrap();
+    assert!(!bounded(app.wait()).await.unwrap().is_success());
+    assert!(matches!(app.ready().await, Err(NotReady::Failed(_))));
+}
+
+#[tokio::test]
+async fn a_failure_while_stopping_does_not_replace_the_stop_request_as_the_reason() {
+    let (send, receive) = oneshot::channel();
+    let mut app = App::new();
+    app.service_fn("device", move |ctx| async move {
+        let _ = send.send(());
+        ctx.stopping().await;
+        Err::<(), BoxError>("close failed".into())
+    });
+    let app = app.start().unwrap();
+    bounded(receive).await.unwrap();
+    app.stop();
+    assert!(matches!(app.ready().await, Err(NotReady::Stopped(_))));
+    assert!(!bounded(app.wait()).await.unwrap().is_success());
+    assert_eq!(app.status().health, Health::Unhealthy);
+    assert!(matches!(app.ready().await, Err(NotReady::Stopped(_))));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_finite_step_may_outlast_the_startup_timeout() {
     let started = Arc::new(AtomicBool::new(false));
