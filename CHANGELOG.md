@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat: add wait\_for to follow the status without missing a change ([#43](https://github.com/nanfeng-labs/miju-services/pull/43))
 - fix: report why a stop happened together with the stop ([#42](https://github.com/nanfeng-labs/miju-services/pull/42))
 - fix(ci): handle Dependabot updates ([#39](https://github.com/nanfeng-labs/miju-services/pull/39))
 - fix(deps): replace yanked Serde 1.0.229 with 1.0.230 ([#35](https://github.com/nanfeng-labs/miju-services/pull/35))
