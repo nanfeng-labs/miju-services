@@ -70,6 +70,10 @@ impl Spec {
     }
 
     /// How much work and how many leases may be outstanding at once.
+    ///
+    /// Jobs on a miju `Seat::executor` count too, but are admitted even when no
+    /// slot is free, because miju has already taken them. Limit those with
+    /// miju's `concurrency`.
     #[must_use]
     pub fn capacity(mut self, work: NonZeroUsize) -> Self {
         self.capacity = work;
