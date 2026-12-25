@@ -1066,3 +1066,53 @@ async fn work_that_panics_is_reported_as_panicked_whatever_its_payload_does() {
     assert_eq!(service.recent_faults.len(), 2);
     assert!(report.is_success());
 }
+
+// Started blocking work ignores the abort, so its own failure still counts.
+#[tokio::test]
+async fn an_owner_abort_does_not_hide_the_works_own_failure() {
+    for ending in ["fails", "panics", "completes"] {
+        let (app, ctx) = owner("owner".into()).await;
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (started, has_started) = oneshot::channel();
+        let work = ctx
+            .spawn_blocking(critical("blocking"), move || {
+                let _ = started.send(());
+                released.recv().unwrap();
+                match ending {
+                    "fails" => Err::<(), BoxError>("own failure".into()),
+                    "panics" => panic!("own panic"),
+                    _ => Ok(()),
+                }
+            })
+            .unwrap();
+        bounded(has_started).await.unwrap();
+        work.abort();
+        release.send(()).unwrap();
+        let completes = ending == "completes";
+        assert_eq!(bounded(work).await.is_ok(), completes, "{ending}");
+        let report = bounded(app.shutdown()).await.unwrap();
+        assert_eq!(report.is_success(), completes, "{ending}: {report}");
+    }
+}
+
+// The service must know of the request before the work can end by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_abort_is_known_before_the_work_ends() {
+    for _ in 0..100 {
+        let (app, ctx) = owner("owner".into()).await;
+        for _ in 0..100 {
+            let (started, has_started) = oneshot::channel();
+            let work = ctx
+                .spawn(critical("listener"), async move {
+                    let _ = started.send(());
+                    std::future::pending::<Result<(), BoxError>>().await
+                })
+                .unwrap();
+            bounded(has_started).await.unwrap();
+            work.abort();
+            assert!(matches!(bounded(work).await, Err(WorkError::Aborted)));
+        }
+        let report = bounded(app.shutdown()).await.unwrap();
+        assert!(report.is_success(), "{report}");
+    }
+}
