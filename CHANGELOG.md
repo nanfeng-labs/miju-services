@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- fix: report a destructor panic of a service that never started ([#45](https://github.com/nanfeng-labs/miju-services/pull/45))
+- test: pin a test future on the stack for Clippy 1.101 ([#44](https://github.com/nanfeng-labs/miju-services/pull/44))
+- feat: add wait\_for to follow the status without missing a change ([#43](https://github.com/nanfeng-labs/miju-services/pull/43))
+- fix: report why a stop happened together with the stop ([#42](https://github.com/nanfeng-labs/miju-services/pull/42))
 - fix(ci): handle Dependabot updates ([#39](https://github.com/nanfeng-labs/miju-services/pull/39))
 - fix(deps): replace yanked Serde 1.0.229 with 1.0.230 ([#35](https://github.com/nanfeng-labs/miju-services/pull/35))
 - deps: update pin-project-lite to 0.2.19 ([#34](https://github.com/nanfeng-labs/miju-services/pull/34))
