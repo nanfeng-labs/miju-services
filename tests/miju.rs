@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, oneshot},
+    sync::{Barrier, Notify, oneshot},
     time::timeout,
 };
 
@@ -631,10 +631,13 @@ async fn jobs_on_the_executor_are_aborted_with_the_root_at_grace_expiry() {
     assert!(!report.is_success());
 }
 
+// miju has already taken these jobs from its backend, so a full scope must not
+// lose them. Each waits for the other: neither may block the stream.
 #[tokio::test]
-async fn a_full_scope_fails_the_job_instead_of_running_it() {
-    let (backend, _) = Scripted::new([Step::Job(1)], Tail::End);
+async fn dispatched_jobs_run_when_the_scope_is_full() {
+    let (backend, _) = Scripted::new([Step::Job(1), Step::Job(2)], Tail::End);
     let handled = Arc::new(AtomicUsize::new(0));
+    let both = Arc::new(Barrier::new(2));
     let mut app = App::new();
     {
         let handled = handled.clone();
@@ -648,10 +651,9 @@ async fn a_full_scope_fails_the_job_instead_of_running_it() {
                     .parallelize(seat.executor())
                     .build(move |_job: u32| {
                         let _held = &held;
-                        // miju calls this to build the job's future even when the
-                        // executor then rejects it; what must not run is the future.
-                        let handled = handled.clone();
+                        let (handled, both) = (handled.clone(), both.clone());
                         async move {
+                            both.wait().await;
                             handled.fetch_add(1, SeqCst);
                         }
                     })
@@ -660,18 +662,47 @@ async fn a_full_scope_fails_the_job_instead_of_running_it() {
         );
     }
     let report = bounded(app.run()).await.unwrap();
-    assert_eq!(handled.load(SeqCst), 0);
-    let stats = report
-        .service("jobs")
-        .unwrap()
-        .detail::<MijuStats>()
-        .unwrap();
-    assert_eq!(stats.job_errors(), 1);
-    assert!(
-        stats.recent_job_errors()[0]
-            .to_string()
-            .contains("capacity is exhausted")
+    let service = report.service("jobs").unwrap();
+    assert_eq!(handled.load(SeqCst), 2, "a dispatched job never ran");
+    assert_eq!(service.detail::<MijuStats>().unwrap().job_errors(), 0);
+    assert_eq!(
+        service.work.completed, 0,
+        "no slot was free for managed work"
     );
+    assert!(report.is_success());
+}
+
+// The slot is held by another job here, as after a Monitor restart whose old
+// stream left jobs running. The first job ends only once the second has run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_beyond_the_capacity_runs_beside_the_managed_ones() {
+    let (backend, _) = Scripted::new([Step::Job(1), Step::Job(2)], Tail::End);
+    let second_ran = Arc::new(Notify::new());
+    let mut app = App::new();
+    app.service(
+        finite("jobs").capacity(NonZeroUsize::new(1).unwrap()),
+        worker(move |seat| {
+            WorkerBuilder::new(&seat)
+                .backend(backend)
+                .parallelize(seat.executor())
+                .build(move |job: u32| {
+                    let second_ran = second_ran.clone();
+                    async move {
+                        if job == 1 {
+                            second_ran.notified().await;
+                        } else {
+                            second_ran.notify_one();
+                        }
+                    }
+                })
+                .stream()
+        }),
+    );
+    let report = bounded(app.run()).await.unwrap();
+    let service = report.service("jobs").unwrap();
+    assert_eq!(service.detail::<MijuStats>().unwrap().job_errors(), 0);
+    assert_eq!(service.work.completed, 1, "the first job was managed work");
+    assert!(report.is_success());
 }
 
 /// Fails its first attempt after the test lets it go, then succeeds.
