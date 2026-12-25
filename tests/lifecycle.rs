@@ -1586,3 +1586,73 @@ fn a_snapshot_never_reports_zero_outstanding_while_cleanup_is_pending() {
         "snapshots reported nothing outstanding while cleanup actions had not run"
     );
 }
+
+/// Takes snapshots as fast as it can while small applications come and go.
+#[test]
+fn a_snapshot_during_shutdown_does_not_contradict_itself() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (observers, started) =
+        mpsc::sync_channel::<(miju_services::Observer, [Arc<AtomicBool>; 2])>(0);
+    let sampler = std::thread::spawn(move || {
+        let (mut nothing_left, mut too_early) = (0, 0);
+        for (observer, [entered, ran]) in started {
+            loop {
+                // From here until the action has run, something is outstanding.
+                let owned = entered.load(SeqCst);
+                let snapshot = observer.snapshot();
+                let phase = snapshot.status.phase;
+                let begun = snapshot.current_cleanup.is_some() || !snapshot.cleanup.is_empty();
+                let held = snapshot
+                    .services
+                    .iter()
+                    .any(|service| service.outstanding_total > 0);
+                let stopping = matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping);
+                too_early += usize::from(begun && (held || stopping));
+                let nothing = snapshot.outstanding_total() == 0;
+                nothing_left += usize::from(owned && nothing && !ran.load(SeqCst));
+                if phase == Phase::Terminated {
+                    break;
+                }
+            }
+        }
+        (nothing_left, too_early)
+    });
+    runtime.block_on(async {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            let [entered, ran] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+            let mut app = App::new();
+            for index in 0..12 {
+                app.service_fn(Spec::new(format!("other-{index}")).finite(), |_ctx| async {
+                    Ok(())
+                });
+            }
+            let (enter, done) = (entered.clone(), ran.clone());
+            app.service_fn(Spec::new("owner").finite(), move |ctx| async move {
+                enter.store(true, SeqCst);
+                ctx.defer("close", async move {
+                    done.store(true, SeqCst);
+                    Ok::<(), BoxError>(())
+                })
+                .map_err(|_| "rejected")?;
+                Ok(())
+            });
+            let handle = app.start().unwrap();
+            observers.send((handle.observer(), [entered, ran])).unwrap();
+            handle.wait().await.unwrap();
+        }
+    });
+    drop(observers);
+    let (nothing_left, too_early) = sampler.join().unwrap();
+    assert_eq!(nothing_left, 0, "a pending cleanup action was missing");
+    assert_eq!(too_early, 0, "cleanup was shown beside undrained services");
+}
