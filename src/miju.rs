@@ -17,9 +17,9 @@
 //!
 //! Jobs run with [`Seat::executor`] hold a lease until they end, including
 //! after their stream was dropped by a backend error, a Monitor restart or an
-//! abort at grace expiry. A job that finds no free slot runs inside the stream
-//! instead. Jobs parallelized with `tokio::spawn` are detached and outside the
-//! library's scope.
+//! abort at grace expiry. A job dispatched after stop has closed the scope runs
+//! inside the stream instead. Jobs parallelized with `tokio::spawn` are
+//! detached and outside the library's scope.
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -88,23 +88,25 @@ impl Seat {
     /// An executor for miju's `parallelize`: each job becomes managed work of
     /// this service and holds a lease until it ends. A job miju has dispatched
     /// counts as taken from its backend, so it is never refused: it runs even
-    /// when stop arrives before its first poll.
+    /// when the service is at capacity, or when stop arrives before its first
+    /// poll. Limit the number of jobs with miju's `concurrency`; without it
+    /// there is no limit. The limit is per worker, so jobs left by an earlier
+    /// Monitor generation do not count towards it.
     ///
-    /// When the executor is called while the scope is full, or after stop has
-    /// closed it, the job cannot be admitted. It then runs inside the future
-    /// miju polls in the worker's stream, owned by the root like an in-stream
-    /// job: beside the other jobs, but on the stream's task and without a
-    /// lease or a place in the work counters. The grace period's abort cuts it
-    /// off, and so does anything else that ends the stream early, such as a
-    /// second backend error or a Monitor restart. This relies on miju polling
-    /// the job inside the service's stream, as `parallelize` in the worker
-    /// does. A job's panic is contained on both paths and reported as a lost
-    /// job.
+    /// Jobs occupy the service's capacity, and other work is refused while it
+    /// is full. If the service has other work, keep `concurrency` below the
+    /// capacity.
     ///
-    /// To keep every job parallel, leave room for miju's `concurrency` in the
-    /// service's capacity, beside its other work and leases. Add `parallelize`
-    /// before `retry` and `timeout`, as miju recommends, so a retry chain is
-    /// one job.
+    /// When the executor is called after stop has closed the scope, the job
+    /// cannot be admitted. It then runs inside the future miju polls in the
+    /// worker's stream, owned by the root like an in-stream job: without a
+    /// lease or a place in the work counters, and cut off by whatever ends the
+    /// stream early. This relies on miju polling the job inside the service's
+    /// stream, as `parallelize` in the worker does. A job's panic is contained
+    /// on both paths and reported as a lost job.
+    ///
+    /// Add `parallelize` before `retry` and `timeout`, as miju recommends, so a
+    /// retry chain is one job.
     pub fn executor<Fut>(
         &self,
     ) -> impl Fn(Fut) -> ManagedJob<Fut::Output> + Clone + Send + Sync + 'static + use<Fut>
@@ -121,11 +123,9 @@ impl Seat {
                     .spawn_dispatched("miju-job", async move { Ok::<_, Infallible>(job.await) })
                 {
                     Ok(work) => JobState::Running(work),
-                    // No slot is free, or stop closed admission, after miju
-                    // took the job: run it inside this future, which miju
-                    // polls in the stream, so the root owns it as it would an
-                    // in-stream job. Waiting for a slot instead could take
-                    // forever: the worker itself may hold it.
+                    // Stop closed admission after miju took the job: run it
+                    // inside this future, which miju polls in the stream, so
+                    // the root owns it as it would an in-stream job.
                     Err((_rejected, job)) => JobState::Inline(Box::pin(job)),
                 },
             )
@@ -150,6 +150,14 @@ enum JobState<T> {
     Inline(Pin<Box<dyn Future<Output = Result<T, Infallible>> + Send>>),
     /// An inline job panicked and was dropped.
     Done,
+}
+
+impl<T> Drop for ManagedJob<T> {
+    fn drop(&mut self) {
+        // Contained as on the managed path: miju drops all jobs of a stream
+        // together, and a panic in one would leak the others and their leases.
+        drop_contained(std::mem::replace(&mut self.0, JobState::Done));
+    }
 }
 
 impl<T> fmt::Debug for ManagedJob<T> {
@@ -190,8 +198,8 @@ impl<T> Future for ManagedJob<T> {
 /// Why a parallelized job produced no result of its own.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum JobError {
-    /// No longer returned: a job that finds the scope full now runs inside the
-    /// worker's stream.
+    /// No longer returned: a job is admitted beyond the service's capacity, and
+    /// one that finds the scope closed runs inside the worker's stream.
     #[error("job rejected: {0}")]
     Rejected(Rejected),
     /// The job was cancelled, aborted or panicked.
@@ -461,5 +469,39 @@ where
             }
         };
         result.map_err(AdapterError::Monitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::{runtime::Handle, sync::Notify};
+
+    #[tokio::test]
+    async fn dropping_an_in_stream_job_contains_its_destructors_panic() {
+        struct PanicsOnDrop(Arc<AtomicUsize>);
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                panic!("destructor panics");
+            }
+        }
+        let scope = Scope::new(8, Handle::current(), Arc::new(Notify::new()));
+        scope.stop();
+        let seat = Seat {
+            name: Arc::from("jobs"),
+            scope,
+            control: WorkerContext::new("jobs"),
+        };
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let capture = PanicsOnDrop(dropped.clone());
+        let job = seat.executor()(async move {
+            let _capture = capture;
+            std::future::pending::<()>().await;
+        });
+        assert!(matches!(job.0, JobState::Inline(_)), "the scope is closed");
+        drop(job);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 }

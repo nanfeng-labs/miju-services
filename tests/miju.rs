@@ -12,6 +12,7 @@ use miju_services::{
     App, AppHandle, BoxError, RunError, Spec,
     miju::{AdapterError, MijuStats, monitor, worker},
     report::Failure,
+    scope::Kind,
 };
 use std::{
     collections::VecDeque,
@@ -28,7 +29,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Barrier, Notify, oneshot},
+    sync::{Barrier, Notify, Semaphore, oneshot},
     time::timeout,
 };
 
@@ -665,15 +666,12 @@ async fn dispatched_jobs_run_when_the_scope_is_full() {
     let service = report.service("jobs").unwrap();
     assert_eq!(handled.load(SeqCst), 2, "a dispatched job never ran");
     assert_eq!(service.detail::<MijuStats>().unwrap().job_errors(), 0);
-    assert_eq!(
-        service.work.completed, 0,
-        "no slot was free for managed work"
-    );
+    assert_eq!(service.work.completed, 2, "both jobs are managed work");
     assert!(report.is_success());
 }
 
-// The slot is held by another job here, as after a Monitor restart whose old
-// stream left jobs running. The first job ends only once the second has run.
+// The slot is held by another job here. The first job ends only once the second
+// has run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_beyond_the_capacity_runs_beside_the_managed_ones() {
     let (backend, _) = Scripted::new([Step::Job(1), Step::Job(2)], Tail::End);
@@ -701,8 +699,111 @@ async fn a_job_beyond_the_capacity_runs_beside_the_managed_ones() {
     let report = bounded(app.run()).await.unwrap();
     let service = report.service("jobs").unwrap();
     assert_eq!(service.detail::<MijuStats>().unwrap().job_errors(), 0);
-    assert_eq!(service.work.completed, 1, "the first job was managed work");
+    assert_eq!(service.work.completed, 2, "both jobs are managed work");
     assert!(report.is_success());
+}
+
+// The first stream leaves its job in the only slot, and the second stream ends
+// right after it has taken a job. Neither job may end with its stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_beyond_the_capacity_outlives_a_monitor_restart() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let mut app = App::new();
+    {
+        let (entered, release, finished) = (entered.clone(), release.clone(), finished.clone());
+        app.service(
+            Spec::new("fleet").capacity(NonZeroUsize::new(1).unwrap()),
+            monitor(move |seat| {
+                Monitor::new()
+                    .should_restart(|worker, _error| worker.restarts() < 3)
+                    .register(move |generation| {
+                        let (backend, _) = match generation {
+                            0 => Scripted::new([Step::Job(1), Step::Error("0")], Tail::Pending),
+                            1 => Scripted::new([Step::Job(2), Step::Error("1")], Tail::Pending),
+                            _ => Scripted::new([], Tail::Pending),
+                        };
+                        let (entered, release, finished) =
+                            (entered.clone(), release.clone(), finished.clone());
+                        WorkerBuilder::new("fleet-worker")
+                            .backend(backend)
+                            .concurrency(4)
+                            .parallelize(seat.executor())
+                            .build(move |job: u32| {
+                                let (entered, release, finished) =
+                                    (entered.clone(), release.clone(), finished.clone());
+                                async move {
+                                    entered.fetch_add(1, SeqCst);
+                                    let _permit = release.acquire().await.unwrap();
+                                    finished.lock().unwrap().push(job);
+                                }
+                            })
+                    })
+            }),
+        );
+    }
+    let app = app.start().unwrap();
+    until(|| entered.load(SeqCst) == 2).await;
+    until(|| restarts(&app, "fleet") == [("fleet-worker".to_owned(), 2)]).await;
+    app.stop();
+    release.add_permits(2);
+    let report = bounded(app.wait()).await.unwrap();
+    let mut finished = finished.lock().unwrap().clone();
+    finished.sort_unstable();
+    assert_eq!(finished, [1, 2], "a dispatched job was cut off");
+    assert_eq!(report.service("fleet").unwrap().work.completed, 2);
+}
+
+// A panicking destructor among the jobs that grace expiry cuts off must not
+// keep the others, or the lease they share, from being released.
+#[tokio::test]
+async fn jobs_beyond_the_capacity_are_all_released_at_grace_expiry() {
+    const JOBS: usize = 10;
+    struct PanicsOnDrop(Arc<AtomicUsize>);
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, SeqCst);
+            panic!("destructor panics");
+        }
+    }
+    let (backend, _) = Scripted::new((1..=JOBS as u32).map(Step::Job), Tail::Pending);
+    let (entered, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut app = App::new();
+    app.shutdown_grace(Duration::from_millis(50));
+    {
+        let (entered, dropped) = (entered.clone(), dropped.clone());
+        app.service(
+            Spec::new("jobs").capacity(NonZeroUsize::new(1).unwrap()),
+            worker(move |seat| {
+                let held = Arc::new(seat.scope().lease("held").unwrap());
+                WorkerBuilder::new(&seat)
+                    .backend(backend)
+                    .parallelize(seat.executor())
+                    .build(move |_job: u32| {
+                        let (held, entered) = (held.clone(), entered.clone());
+                        let capture = PanicsOnDrop(dropped.clone());
+                        async move {
+                            let _captures = (held, capture);
+                            entered.fetch_add(1, SeqCst);
+                            std::future::pending::<()>().await;
+                        }
+                    })
+                    .stream()
+            }),
+        );
+    }
+    let app = app.start().unwrap();
+    until(|| entered.load(SeqCst) == JOBS).await;
+    let listed = app.snapshot().services[0].outstanding.clone();
+    let tasks = listed.iter().filter(|item| item.kind == Kind::Task).count();
+    assert_eq!(tasks, JOBS, "{listed:?}");
+    app.stop();
+    let report = bounded(app.wait()).await.unwrap();
+    assert_eq!(dropped.load(SeqCst), JOBS);
+    let service = report.service("jobs").unwrap();
+    assert!(service.forced);
+    assert_eq!(service.work.aborted, JOBS as u64);
 }
 
 /// Fails its first attempt after the test lets it go, then succeeds.
