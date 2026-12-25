@@ -36,7 +36,8 @@ impl SampleFile {
 
     pub(crate) async fn close(&self) -> io::Result<()> {
         // Taking the writer closes admission to writes. The cleanup future owns it
-        // until flush completes, including when a bounded wait for the report times out.
+        // until flush completes or reaches the cleanup limit, including when a
+        // bounded wait for the report times out.
         let mut writer = self.writer.lock().await.take().ok_or_else(|| {
             io::Error::new(io::ErrorKind::BrokenPipe, "sample file close already taken")
         })?;

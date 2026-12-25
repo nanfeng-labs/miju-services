@@ -137,6 +137,7 @@ fn grace_expiry_and_a_failed_cleanup_are_warnings() {
             ctx.defer("flush", async {
                 Err::<(), io::Error>(io::Error::other("flush failed"))
             })?;
+            ctx.defer("hangs", pending::<Result<(), io::Error>>())?;
             ctx.ready();
             // Ignores stop until it is aborted.
             pending::<()>().await;
@@ -151,10 +152,19 @@ fn grace_expiry_and_a_failed_cleanup_are_warnings() {
     assert_eq!(grace.level, Level::WARN);
     assert!(grace.fields.contains("service=stubborn"), "{grace:?}");
     assert!(grace.fields.contains("outstanding=1"), "{grace:?}");
-    let cleanup = capture.find("cleanup action failed").unwrap();
-    assert_eq!(cleanup.level, Level::WARN);
-    assert!(cleanup.fields.contains("cleanup=flush"), "{cleanup:?}");
-    assert!(cleanup.fields.contains("flush failed"), "{cleanup:?}");
+    let failed: Vec<_> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.message == "cleanup action failed")
+        .collect();
+    let [hangs, flush] = &failed[..] else {
+        panic!("{failed:?}");
+    };
+    assert!(failed.iter().all(|event| event.level == Level::WARN));
+    assert!(hangs.fields.contains("cleanup=hangs"), "{hangs:?}");
+    assert!(hangs.fields.contains("CleanupTimedOut"), "{hangs:?}");
+    assert!(flush.fields.contains("cleanup=flush"), "{flush:?}");
+    assert!(flush.fields.contains("flush failed"), "{flush:?}");
 }
 
 #[test]

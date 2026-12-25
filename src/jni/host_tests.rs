@@ -58,6 +58,16 @@ fn fixture() -> (String, Arc<Fixture>) {
     (key, fixture)
 }
 
+/// Lets the fixture's blocking work end, also when an assertion fails first.
+struct Release(Arc<Fixture>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        *self.0.blocking_open.lock().unwrap() = true;
+        self.0.blocking_changed.notify_all();
+    }
+}
+
 struct Resource(Arc<Fixture>);
 
 impl Drop for Resource {
@@ -123,6 +133,9 @@ fn factory(args: Vec<String>) -> Result<App, BuildError> {
         Spec::new("root")
     };
     let mut app = App::new();
+    if mode.starts_with("hang-cleanup") {
+        app.cleanup_grace(Duration::from_millis(50));
+    }
     app.service_fn(spec, move |context| async move {
         let _assembly = assembly;
         fixture.created.fetch_add(1, Ordering::SeqCst);
@@ -151,6 +164,22 @@ fn factory(args: Vec<String>) -> Result<App, BuildError> {
                 }
             })
             .map_err(|_| std::io::Error::other("cleanup registration rejected"))?;
+        // Registered last, so it runs before the resource is released.
+        if mode == "hang-cleanup" {
+            context.defer("hangs", std::future::pending::<crate::Result>())?;
+        }
+        if mode == "hang-cleanup-blocking" {
+            let blocking = fixture.clone();
+            context.defer("hangs", async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut open = blocking.blocking_open.lock().unwrap();
+                    while !*open {
+                        open = blocking.blocking_changed.wait(open).unwrap();
+                    }
+                })
+                .await
+            })?;
+        }
         if mode == "blocking" {
             let blocking_fixture = fixture.clone();
             context.spawn_blocking("blocking", move || {
@@ -278,6 +307,32 @@ fn stop_waiters_have_independent_budgets_and_cleanup_keeps_slot() {
     fixture.cleanup_gate.add_permits(1);
     assert_eq!(long.join().unwrap(), 0);
     assert_eq!(fixture.drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_cleanup_past_its_limit_frees_the_slot_once_its_blocking_work_has_ended() {
+    let (key, fixture) = fixture();
+    let release = Release(fixture.clone());
+    let bridge = bridge(Duration::from_secs(2));
+    assert_eq!(bridge.start(vec![key.clone(), "hang-cleanup".into()]), 0);
+    assert_eq!(bridge.stop(2000), FAULT);
+    assert_eq!(fixture.drops.load(Ordering::SeqCst), 1);
+
+    // The dropped action left a blocking closure behind: the runtime waits for it.
+    assert_eq!(
+        bridge.start(vec![key.clone(), "hang-cleanup-blocking".into()]),
+        0
+    );
+    let stopped = bridge.stop(300);
+    let drops = fixture.drops.load(Ordering::SeqCst);
+    let restarted = bridge.start(vec![key.clone()]);
+    drop(release);
+    assert_eq!(stopped, STOP_TIMED_OUT);
+    assert_eq!(drops, 2, "the next cleanup action never ran");
+    assert_eq!(restarted, BUSY);
+    until(|| bridge.status() == FAILED);
+    assert_eq!(bridge.start(vec![key]), 0);
+    assert_eq!(bridge.stop(2000), 0);
 }
 
 #[test]
@@ -413,13 +468,6 @@ fn blocking_work_prevents_reuse_until_its_real_completion() {
 
 #[test]
 fn runtime_destruction_after_core_drain_still_prevents_generation_reuse() {
-    struct Release(Arc<Fixture>);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            *self.0.blocking_open.lock().unwrap() = true;
-            self.0.blocking_changed.notify_all();
-        }
-    }
     let (key, fixture) = fixture();
     let release = Release(fixture.clone());
     let bridge = bridge(Duration::from_secs(2));
