@@ -17,6 +17,7 @@ use std::{
     fmt,
     future::Future,
     sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -202,6 +203,10 @@ impl Context {
     /// between. Call it from the code that completed the acquisition, before
     /// the value crosses an await point or a work handle.
     ///
+    /// The action is dropped if it is still running after
+    /// [`App::cleanup_grace`](crate::App::cleanup_grace), 30 s by default. Use
+    /// [`defer_within`](Self::defer_within) for one that may need more.
+    ///
     /// Accepted while this service has not drained. Afterwards the future is
     /// handed back in the error.
     pub fn defer<F, E>(&self, name: impl Into<Label>, close: F) -> Result<(), DeferRejected<F>>
@@ -209,12 +214,61 @@ impl Context {
         F: Future<Output = Result<(), E>> + Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        let label = name.into();
+        self.register(name.into(), None, close)
+    }
+
+    /// Like [`defer`](Self::defer), with this action's own limit in place of the
+    /// application's. It may be longer or shorter; `Duration::MAX` means no
+    /// limit.
+    ///
+    /// ```
+    /// # use miju_services::{Context, Result};
+    /// # use std::time::Duration;
+    /// # async fn upload_the_rest() -> Result { Ok(()) }
+    /// # fn register(ctx: &Context) -> Result {
+    /// // Up to five minutes for this one; the others keep the usual limit.
+    /// ctx.defer_within("upload", Duration::from_secs(300), upload_the_rest())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// An action that reaches its limit is dropped at its current await point.
+    /// What it held is released before the next action runs, except by tasks of
+    /// a `JoinSet` it held: they are aborted, but may end a little later. A task
+    /// or a blocking closure it started and did not own goes on and may outlive
+    /// the report. Code that blocks its thread cannot be interrupted, and an
+    /// action that finishes without yielding again counts as finished. An action
+    /// that replaces a file should write a new one and rename it, so that being
+    /// dropped leaves the old one intact.
+    pub fn defer_within<F, E>(
+        &self,
+        name: impl Into<Label>,
+        limit: Duration,
+        close: F,
+    ) -> Result<(), DeferRejected<F>>
+    where
+        F: Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<BoxError> + Send + 'static,
+    {
+        self.register(name.into(), Some(limit), close)
+    }
+
+    fn register<F, E>(
+        &self,
+        label: Label,
+        within: Option<Duration>,
+        close: F,
+    ) -> Result<(), DeferRejected<F>>
+    where
+        F: Future<Output = Result<(), E>> + Send + 'static,
+        E: Into<BoxError> + Send + 'static,
+    {
         let mut close = Some(close);
         let accepted = self.core.cleanup.push(
             self.cell.rank,
             label.clone(),
             self.cell.name.clone(),
+            within,
             || self.cell.scope.is_drained(),
             || {
                 let close = close.take().expect("called once");

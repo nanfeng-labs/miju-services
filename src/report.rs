@@ -2,7 +2,8 @@
 //!
 //! A [`Snapshot`] is assembled when it is asked for and says what is true at
 //! that moment. A [`Report`] exists only after every service has drained and
-//! every cleanup action has finished; it is the one completion certificate.
+//! every cleanup action has finished or was dropped at its limit; it is the one
+//! completion certificate.
 #![forbid(unsafe_code)]
 
 use crate::{
@@ -190,14 +191,14 @@ impl ServiceSnapshot {
     }
 }
 
-/// The result of one cleanup action that actually finished.
+/// The result of one cleanup action that finished or was dropped at its limit.
 #[derive(Clone, Debug)]
 pub struct CleanupReport {
     /// The name given to `defer`.
     pub name: Label,
     /// The service that registered it.
     pub service: Arc<str>,
-    /// The error it returned, if any.
+    /// The error it returned, or [`CleanupTimedOut`] if it was dropped.
     pub error: Option<SharedError>,
     /// Its panic, if it panicked.
     pub panic: Option<Arc<str>>,
@@ -210,6 +211,18 @@ impl CleanupReport {
     }
 }
 
+/// Why a cleanup action was dropped: it did not finish within its limit.
+///
+/// It is the [`CleanupReport::error`] of that action; find it with
+/// `downcast_ref`.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("cleanup did not finish within {after:?} and was dropped")]
+#[non_exhaustive]
+pub struct CleanupTimedOut {
+    /// The limit that applied to the action.
+    pub after: Duration,
+}
+
 /// What is true now. Per service it is coherent; across services it is not an
 /// atomic cut while the application is running.
 #[derive(Clone, Debug)]
@@ -219,7 +232,7 @@ pub struct Snapshot {
     pub status: Status,
     /// Every service, in registration order.
     pub services: Vec<ServiceSnapshot>,
-    /// Cleanup actions that have finished.
+    /// Cleanup actions that have finished or were dropped at their limit.
     pub cleanup: Vec<CleanupReport>,
     /// The cleanup action running now.
     pub current_cleanup: Option<(Arc<str>, Label)>,
@@ -266,7 +279,10 @@ impl Snapshot {
     }
 }
 
-/// Proof that every service drained and every cleanup action finished.
+/// Proof that every service drained and every cleanup action finished or was
+/// dropped at its limit. What a dropped action had started elsewhere, such as a
+/// blocking closure, may still be running.
+///
 /// Whether that went well is a separate question: see [`Report::is_success`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -327,6 +343,12 @@ impl fmt::Display for Report {
         }
         for action in self.cleanup.iter().filter(|action| !action.is_success()) {
             write!(f, "; cleanup `{}` failed", action.name)?;
+            if let Some(error) = &action.error {
+                write!(f, ": {error}")?;
+            }
+            if let Some(panic) = &action.panic {
+                write!(f, ": panicked: {panic}")?;
+            }
         }
         Ok(())
     }

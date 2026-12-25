@@ -4,8 +4,8 @@
 //! root finishing, a scope draining, a critical fault, a deadline — and not
 //! for ordinary work completing. Each wake it makes one sequential pass:
 //! collect faults, start what may start or stop what may stop, enforce grace,
-//! publish status. When every scope has drained it runs the cleanup stack and
-//! publishes the report.
+//! publish status. When every scope has drained it runs the cleanup stack, each
+//! action within its limit, and publishes the report.
 //!
 //! With the `tracing` feature it also emits lifecycle events: a recorded
 //! failure, the start of stopping, an expired grace period, a failed cleanup
@@ -79,6 +79,7 @@ pub(crate) struct Driver {
     slots: Vec<Slot>,
     startup_timeout: Duration,
     grace: Duration,
+    cleanup_grace: Duration,
     guard: Guard,
     #[cfg(feature = "tracing")]
     stop_emitted: bool,
@@ -90,6 +91,7 @@ impl Driver {
         entries: Vec<(Entry, Vec<usize>)>,
         startup_timeout: Duration,
         grace: Duration,
+        cleanup_grace: Duration,
     ) -> Self {
         let mut consumers = vec![Vec::new(); entries.len()];
         for (consumer, (_, providers)) in entries.iter().enumerate() {
@@ -122,6 +124,7 @@ impl Driver {
             slots,
             startup_timeout,
             grace,
+            cleanup_grace,
             #[cfg(feature = "tracing")]
             stop_emitted: false,
         }
@@ -158,7 +161,8 @@ impl Driver {
         let mut reports = Vec::new();
         for deferred in self.core.cleanup.take_ordered() {
             self.core.cleanup.begin();
-            let (error, panic) = cleanup::run(deferred.action).await;
+            let within = deferred.within.unwrap_or(self.cleanup_grace);
+            let (error, panic) = cleanup::run(deferred.action, within).await;
             let report = CleanupReport {
                 name: deferred.label,
                 service: deferred.service,

@@ -176,6 +176,7 @@ pub struct App {
     services: Vec<Registration>,
     startup_timeout: Duration,
     shutdown_grace: Duration,
+    cleanup_grace: Duration,
 }
 
 impl Default for App {
@@ -193,17 +194,19 @@ impl fmt::Debug for App {
             )
             .field("startup_timeout", &self.startup_timeout)
             .field("shutdown_grace", &self.shutdown_grace)
+            .field("cleanup_grace", &self.cleanup_grace)
             .finish()
     }
 }
 
 impl App {
-    /// An empty assembly with 30-second startup and stop budgets.
+    /// An empty assembly with 30-second startup, stop and cleanup budgets.
     pub fn new() -> Self {
         Self {
             services: Vec::new(),
             startup_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(30),
+            cleanup_grace: Duration::from_secs(30),
         }
     }
 
@@ -265,6 +268,18 @@ impl App {
         self
     }
 
+    /// How long each cleanup action may run, from its own start, before it is
+    /// dropped and the next one runs. Default 30 s; `Duration::MAX` means no
+    /// limit.
+    ///
+    /// The report is then unsuccessful and names the action with a
+    /// [`CleanupTimedOut`](crate::report::CleanupTimedOut) error. For a single
+    /// action that needs more time, use [`Context::defer_within`].
+    pub fn cleanup_grace(&mut self, within: Duration) -> &mut Self {
+        self.cleanup_grace = within;
+        self
+    }
+
     /// Check names, dependencies, budgets and each service's own settings.
     pub fn validate(&self) -> Result<(), AssemblyError> {
         self.plan().map(|_| ())
@@ -282,6 +297,10 @@ impl App {
             if budget.is_zero() || now.checked_add(budget).is_none() {
                 return Err(AssemblyError::InvalidBudget(name));
             }
+        }
+        // `Duration::MAX` is valid here: a cleanup action may go unlimited.
+        if self.cleanup_grace.is_zero() {
+            return Err(AssemblyError::InvalidBudget("cleanup_grace"));
         }
         let mut names = BTreeMap::new();
         for (index, service) in self.services.iter().enumerate() {
@@ -407,6 +426,7 @@ impl App {
             entries,
             self.startup_timeout,
             self.shutdown_grace,
+            self.cleanup_grace,
         );
         runtime.spawn(driver.run());
         Ok(AppHandle::new(core))
@@ -419,7 +439,8 @@ impl App {
     }
 
     /// Run until the application ends or `stop` resolves, then wait for every
-    /// service to drain and every cleanup action to finish. No deadline.
+    /// service to drain and every cleanup action to finish or reach its limit.
+    /// No overall deadline.
     ///
     /// For a bounded wait, use [`App::start`] and put a timeout around
     /// [`AppHandle::wait`]: an elapsed timeout ends the observation, nothing else.

@@ -1,9 +1,9 @@
 //! Assembly, readiness, dependency-ordered stop, cleanup and the final report.
 
 use miju_services::{
-    App, AssemblyError, BoxError, Context, NotReady, Resource, ResourceError, Result, RunError,
-    Service, Spec, StartError, critical,
-    report::{Failure, Health, Outcome, Phase, ServicePhase},
+    App, AppHandle, AssemblyError, BoxError, Context, NotReady, Report, Resource, ResourceError,
+    Result, RunError, Service, Spec, StartError, critical,
+    report::{CleanupReport, CleanupTimedOut, Failure, Health, Outcome, Phase, ServicePhase},
     scope::Kind,
 };
 use std::{
@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::{
     sync::{Notify, oneshot},
-    time::timeout,
+    time::{Instant, timeout},
 };
 
 async fn bounded<F: Future>(future: F) -> F::Output {
@@ -32,6 +32,19 @@ async fn idle(ctx: Context) -> Result {
     ctx.ready();
     ctx.stopping().await;
     Ok(())
+}
+
+/// Why the action was dropped, if it did not finish within its limit.
+fn timed_out(action: &CleanupReport) -> Option<&CleanupTimedOut> {
+    action.error.as_ref()?.downcast_ref()
+}
+
+/// For a paused clock: a cleanup that hangs fails the test at once.
+async fn shut_down(app: &AppHandle) -> Arc<Report> {
+    timeout(Duration::from_secs(86_400), app.shutdown())
+        .await
+        .expect("a hanging cleanup kept the application from ending")
+        .unwrap()
 }
 
 type Log = Arc<Mutex<Vec<&'static str>>>;
@@ -622,9 +635,10 @@ async fn cleanup_runs_consumers_before_providers_even_when_registered_late() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_hanging_cleanup_keeps_the_wait_pending_and_is_named() {
+async fn without_a_limit_a_hanging_cleanup_keeps_the_wait_pending_and_is_named() {
     let finish = Arc::new(Notify::new());
     let mut app = App::new();
+    app.cleanup_grace(Duration::MAX);
     {
         let finish = finish.clone();
         app.service_fn("store", move |ctx| async move {
@@ -655,6 +669,181 @@ async fn a_hanging_cleanup_keeps_the_wait_pending_and_is_named() {
     let report = app.wait().await.unwrap();
     assert!(report.is_success());
     assert_eq!(report.cleanup.len(), 2);
+}
+
+// The clock is paused: the limits below are the real ones.
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_that_hangs_is_dropped_after_30_seconds_and_the_rest_still_runs() {
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut app = App::new();
+    let store = {
+        let closed = closed.clone();
+        app.resource("store", move |ctx| async move {
+            ctx.defer("close", async move {
+                closed.store(true, SeqCst);
+                Ok::<_, BoxError>(())
+            })?;
+            Ok(())
+        })
+    };
+    app.service_fn(Spec::new("writer").after(&store), |ctx| async move {
+        ctx.defer("flush", std::future::pending::<Result>())?;
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    app.ready().await.unwrap();
+    let asked = Instant::now();
+    let report = shut_down(&app).await;
+    assert_eq!(asked.elapsed().as_secs(), 30);
+    assert!(closed.load(SeqCst), "the provider was never closed");
+    assert!(!report.is_success());
+    let [flush, close] = &report.cleanup[..] else {
+        panic!("two actions, the consumer's first");
+    };
+    assert_eq!(
+        timed_out(flush).expect("the reason is a typed error").after,
+        Duration::from_secs(30)
+    );
+    assert_eq!(flush.panic, None);
+    assert!(close.is_success());
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_cleanup_has_the_whole_limit_from_its_own_start() {
+    let mut app = App::new();
+    app.service_fn("store", |ctx| async move {
+        for name in ["first", "second", "third"] {
+            ctx.defer(name, async {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                Ok::<_, BoxError>(())
+            })?;
+        }
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    app.ready().await.unwrap();
+    let asked = Instant::now();
+    let report = shut_down(&app).await;
+    assert!(report.is_success(), "{report}");
+    assert_eq!(asked.elapsed().as_secs(), 60);
+}
+
+#[tokio::test(start_paused = true)]
+async fn defer_within_sets_the_limit_of_one_action_only() {
+    async fn takes(seconds: u64) -> Result {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        Ok(())
+    }
+    let mut app = App::new();
+    app.cleanup_grace(Duration::from_secs(10));
+    app.service_fn("store", |ctx| async move {
+        // Run in reverse order. Each comment says when the action ends.
+        ctx.defer("default", takes(60))?; // cut after 10 s
+        ctx.defer_within("longer", Duration::from_secs(120), takes(60))?; // 60 s
+        ctx.defer_within("shorter", Duration::from_secs(5), takes(8))?; // cut after 5 s
+        ctx.defer_within("unlimited", Duration::MAX, takes(7200))?; // 7200 s
+        ctx.defer_within("zero", Duration::ZERO, takes(1))?; // cut at once
+        ctx.defer_within("ready", Duration::ZERO, async { Ok::<_, BoxError>(()) })?; // 0 s
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    app.ready().await.unwrap();
+    let asked = Instant::now();
+    let report = shut_down(&app).await;
+    let ended: Vec<_> = report
+        .cleanup
+        .iter()
+        .map(|action| (action.name.name(), timed_out(action).map(|cut| cut.after)))
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            ("ready", None),
+            ("zero", Some(Duration::ZERO)),
+            ("unlimited", None),
+            ("shorter", Some(Duration::from_secs(5))),
+            ("longer", None),
+            ("default", Some(Duration::from_secs(10))),
+        ]
+    );
+    assert_eq!(asked.elapsed().as_secs(), 7200 + 5 + 60 + 10);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_cleanup_releases_what_it_held_before_the_next_one() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("release panic");
+        }
+    }
+    let mut app = App::new();
+    app.service_fn("store", |ctx| async move {
+        let connection = Arc::new(tokio::sync::Mutex::new(()));
+        let shared = connection.clone();
+        ctx.defer("next", async move {
+            // Would hang, and be cut off too, if the lock were still held.
+            let _guard = shared.lock().await;
+            Ok::<_, BoxError>(())
+        })?;
+        ctx.defer("hangs", async move {
+            let _panics = PanicsOnDrop;
+            let _guard = connection.lock().await;
+            std::future::pending::<Result>().await
+        })?;
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    app.ready().await.unwrap();
+    let report = shut_down(&app).await;
+    let [hangs, next] = &report.cleanup[..] else {
+        panic!("two actions, last registered first");
+    };
+    assert!(timed_out(hangs).is_some(), "the panic replaced the reason");
+    assert_eq!(hangs.panic.as_deref(), Some("release panic"));
+    assert!(next.is_success(), "{next:?}");
+    // The one line that most programs print on exit gives the reason.
+    let shown = report.to_string();
+    assert!(
+        shown.ends_with(
+            "cleanup `hangs` failed: cleanup did not finish within 30s and was dropped: \
+             panicked: release panic"
+        ),
+        "{shown}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn tasks_that_a_dropped_cleanup_owned_are_gone_before_the_next_one() {
+    let mut app = App::new();
+    app.service_fn("store", |ctx| async move {
+        let store = Arc::new(());
+        let flushing = store.clone();
+        ctx.defer("close", async move {
+            Arc::try_unwrap(store).map_err(|_| "the store is still in use")
+        })?;
+        ctx.defer("flush", async move {
+            let mut partitions = tokio::task::JoinSet::new();
+            for _ in 0..4 {
+                let store = flushing.clone();
+                partitions.spawn(async move {
+                    let _store = store;
+                    std::future::pending::<()>().await;
+                });
+            }
+            while partitions.join_next().await.is_some() {}
+            Ok::<_, BoxError>(())
+        })?;
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    app.ready().await.unwrap();
+    let report = shut_down(&app).await;
+    let [flush, close] = &report.cleanup[..] else {
+        panic!("two actions, last registered first");
+    };
+    assert!(timed_out(flush).is_some());
+    assert!(close.is_success(), "{close:?}");
 }
 
 #[tokio::test]
@@ -977,6 +1166,12 @@ async fn an_invalid_assembly_is_rejected_before_anything_runs() {
             app.service("a", entry()).shutdown_grace(Duration::ZERO);
         }),
         Err(AssemblyError::InvalidBudget("shutdown_grace"))
+    );
+    assert_eq!(
+        assembled(&|app| {
+            app.service("a", entry()).cleanup_grace(Duration::ZERO);
+        }),
+        Err(AssemblyError::InvalidBudget("cleanup_grace"))
     );
     assert_eq!(
         assembled(&|app| {

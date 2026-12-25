@@ -8,8 +8,10 @@
 //!
 //! Java start/stop calls belong on background threads. Stop timeouts limit the
 //! caller's observation, while the owner keeps driving the application and its
-//! runtime until actual cleanup finishes. Applications supply configuration,
-//! resources and logging; owner threads never attach to the JVM.
+//! runtime until every cleanup action has finished or reached its limit and the
+//! runtime, with any blocking work, has ended. Only then can the next start
+//! succeed. Applications supply configuration, resources and logging; owner
+//! threads never attach to the JVM.
 #![deny(unsafe_code)]
 
 #[cfg(panic = "abort")]
