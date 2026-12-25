@@ -31,7 +31,7 @@ pub(crate) struct Deferred {
     pub(crate) service: Arc<str>,
     /// This action's own limit, in place of the application's.
     pub(crate) within: Option<Duration>,
-    pub(crate) action: Action,
+    pub(crate) action: Contained,
 }
 
 #[derive(Default)]
@@ -79,7 +79,9 @@ impl Cleanup {
             label,
             service,
             within,
-            action: make(),
+            action: Contained {
+                action: Some(make()),
+            },
         });
         true
     }
@@ -158,12 +160,9 @@ impl Cleanup {
 /// is reported as its panic too, without replacing its error; a panic while
 /// polling comes first.
 pub(crate) async fn run(
-    action: Action,
+    mut contained: Contained,
     within: Duration,
 ) -> (Option<SharedError>, Option<Arc<str>>) {
-    let mut contained = Contained {
-        action: Some(action),
-    };
     let finished = tokio::time::timeout(within, &mut contained).await;
     let Ok((output, release_panic)) = finished else {
         // Released here, so that the next action finds what this one held.
@@ -183,7 +182,8 @@ pub(crate) async fn run(
     }
 }
 
-struct Contained {
+/// An action whose panics are contained, wherever it is polled or dropped.
+pub(crate) struct Contained {
     action: Option<Action>,
 }
 
@@ -194,6 +194,14 @@ impl Contained {
         catch_unwind(AssertUnwindSafe(|| drop(action)))
             .err()
             .map(panic_message)
+    }
+}
+
+impl Drop for Contained {
+    fn drop(&mut self) {
+        // An action is left only when the driver is lost. Others may be dropped
+        // with it then, and a second panic would abort the process.
+        self.release();
     }
 }
 
