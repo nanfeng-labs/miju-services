@@ -257,17 +257,7 @@ impl Driver {
                 state.failures.push(Failure::StartupTimeout);
             }
             #[cfg(feature = "tracing")]
-            {
-                for failure in &state.failures[slot.failures_emitted..] {
-                    tracing::warn!(
-                        service = %slot.cell.name,
-                        required = slot.cell.required,
-                        failure = ?failure,
-                        "service failure recorded",
-                    );
-                }
-                slot.failures_emitted = state.failures.len();
-            }
+            let not_emitted = state.failures[slot.failures_emitted..].to_vec();
             // A finite service is initialized by succeeding and draining.
             if slot.cell.finite && drained && !slot.settled {
                 slot.settled = true;
@@ -278,10 +268,22 @@ impl Driver {
                     }
                 }
             }
-            if state.failures.is_empty() {
+            let failed = !state.failures.is_empty();
+            drop(state);
+            // Without the lock: a subscriber may take a snapshot.
+            #[cfg(feature = "tracing")]
+            for failure in not_emitted {
+                slot.failures_emitted += 1;
+                tracing::warn!(
+                    service = %slot.cell.name,
+                    required = slot.cell.required,
+                    ?failure,
+                    "service failure recorded",
+                );
+            }
+            if !failed {
                 continue;
             }
-            drop(state);
             if slot.cell.required {
                 stop_application = true;
             } else if slot.stop_at.is_none() {
@@ -342,16 +344,19 @@ impl Driver {
                 let mut state = slot.cell.state();
                 state.not_started = true;
                 if release_panic {
-                    #[cfg(feature = "tracing")]
+                    state.failures.push(Failure::ReleasePanic);
+                }
+                drop(state);
+                // Without the lock: a subscriber may take a snapshot.
+                #[cfg(feature = "tracing")]
+                if release_panic {
                     tracing::warn!(
                         service = %slot.cell.name,
                         required = slot.cell.required,
                         failure = ?Failure::ReleasePanic,
                         "service failure recorded",
                     );
-                    state.failures.push(Failure::ReleasePanic);
                 }
-                drop(state);
                 slot.cell.scope.close();
             }
         }
