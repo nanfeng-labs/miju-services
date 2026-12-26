@@ -56,7 +56,7 @@ A Rust service foundation built on [miju](https://github.com/nanfeng-labs/miju).
 - **Application assembly**: register services in one place; names, dependencies and each service's own settings are checked before anything runs.
 - **Readiness and health**: confirm initialization and observe changing availability.
 - **Owned work**: bounded asynchronous and blocking work that returns a value, and leases for execution the library does not run.
-- **Shutdown and cleanup**: drain consumers before providers, give each service its own grace period, and run cleanup only after everything has released.
+- **Shutdown and cleanup**: drain consumers before providers, give each service its own grace period, and run cleanup only after everything has released, with a limit for each action.
 - **Resources**: acquire a value after start, register its close where it was acquired, and hand it to the services that declared the dependency.
 - **miju integration**: attach Workers and Monitors, with miju-cron demonstrated as a calendar backend.
 - **Periodic operations**: run one asynchronous round on a fixed delay or a fixed grid.
@@ -105,7 +105,7 @@ async fn main() -> Result {
 }
 ```
 
-Run the same assembly with `cargo run --example basic`. Ctrl-C requests shutdown; `run_until` returns after services, accepted work, and registered cleanup have finished, with no deadline. A required service failure also ends the application without waiting for Ctrl-C. For a bounded wait or a second-signal exit policy, see [Embedded control](#embedded-control).
+Run the same assembly with `cargo run --example basic`. Ctrl-C requests shutdown; `run_until` returns after services, accepted work, and registered cleanup have ended, with no overall deadline. A required service failure also ends the application without waiting for Ctrl-C. For a bounded wait or a second-signal exit policy, see [Embedded control](#embedded-control).
 
 ## miju and periodic operations
 
@@ -197,7 +197,7 @@ flowchart LR
     class drain,report ending
 ```
 
-A report exists only after every service has drained and every cleanup action has finished. Whether that went well is a separate question: `report.is_success()`.
+A report exists only after every service has drained and every cleanup action has finished or reached its limit. Whether that went well is a separate question: `report.is_success()`.
 
 ### Core concepts
 
@@ -206,7 +206,7 @@ A report exists only after every service has drained and every cleanup action ha
 - **Context** is what a service uses to talk to its lifecycle: `ready()`, `set_health()`, `stopping()`, `spawn()`, `lease()`, `defer()`.
 - **Scope** is a service's admission gate and release barrier. Work and leases count against it; the service has drained when its root, its work and its leases are all gone.
 - **Resource** is a value one service acquires after start and others read, tied to the dependency edge.
-- **Cleanup** actions run after every service has drained: consumers' before providers', then most recent first.
+- **Cleanup** actions run after every service has drained: consumers' before providers', then most recent first. Each has its own limit, 30 seconds by default.
 
 ### Assembly and resources
 
@@ -251,6 +251,10 @@ Services are required and resident by default. A required failure, panic, readin
 `ctx.spawn(name, future)` and `ctx.spawn_blocking(name, closure)` admit work against the service's capacity (1024 by default), or reject it without running it. The returned `Work<T>` yields the value; dropping it leaves the work running and owned by the service. Wrap the name in `critical(..)` to make a failure of that work fail the service. For execution the library does not run, such as a framework's connection task, take a `ctx.lease(name)` and move it into that execution; the service cannot drain while the lease exists.
 
 Stop is cooperative. A service is asked to stop only after its consumers have drained, and its grace period (30 seconds by default, `app.shutdown_grace(d)`) starts then, so every provider gets a full window. When it expires, the root and its asynchronous work are aborted and the report marks the service as forced. Blocking work that has started cannot be interrupted; the service, and the report, wait for it to return. Work queued but not yet started when stop arrives is cancelled without running.
+
+Each cleanup action then has 30 seconds of its own (`app.cleanup_grace(d)`). One that is still running then is dropped, the rest still run, and the report is unsuccessful and names it with a `report::CleanupTimedOut` error. Give an action that may need more its own limit with `ctx.defer_within(name, limit, future)`; `Duration::MAX` means no limit in either place. A `tokio::time::timeout` inside the action does not extend the limit. Actions run one after another, so several that hang take their limits in turn.
+
+Dropping an action releases what it held, but some things have no limit. The report waits for started `ctx.spawn_blocking` work, for a lease that is still held, and for code that blocks its thread. It does not wait for a task or a blocking closure that a dropped action started by itself. An action that replaces a file should write a new one and rename it, so that being dropped leaves the old one intact.
 
 Snapshots are observations: per service they are coherent, across services they are not an atomic cut while the application is running. The final report is.
 

@@ -51,7 +51,7 @@ The file open uses `ctx.spawn_blocking`, and its value is the open's own `io::Re
 
 Use preconstructed resources when the application needs to share an existing resource before startup; the [shared resource example](../shared_resource.rs) demonstrates that separate boundary. The application takes the close over only when the resource's acquirer runs and calls `defer`; until then the caller keeps it. The [preconstructed-resource test fixture](../../tests/support/configured_prebuilt.rs) shows that bookkeeping: it closes the output itself when start is refused or when the final report shows the application never registered the close, and keeps both the original and the close error. The normal example avoids it.
 
-The output's `close` action takes its writer, flushes it, and releases it before returning. A second close attempt is an error; it cannot certify another still-pending close. Cleanup is registered once. A slow flush keeps the lifecycle driver responsible even after a bounded wait for the report times out.
+The output's `close` action takes its writer, flushes it, and releases it before returning. A second close attempt is an error; it cannot certify another still-pending close. Cleanup is registered once. A slow flush keeps the lifecycle driver responsible even after a bounded wait for the report times out, until it reaches the cleanup limit (30 seconds by default).
 
 Logging is a separate application choice. If bootstrap installs a subscriber or a buffered log writer, main must retain its guard through `run_until` and final-report output, then flush or drop it. This sample adds no logging dependencies, subscriber, log-directory policy, or rotation setup.
 

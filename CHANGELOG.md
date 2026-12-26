@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat!: limit how long each cleanup action may run ([#49](https://github.com/nanfeng-labs/miju-services/pull/49))
 - fix: run a dispatched job when the scope is full ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
 - fix: let an owner abort its own critical work ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))
 - fix: count cleanup actions while they are handed to the driver ([#46](https://github.com/nanfeng-labs/miju-services/pull/46))
@@ -22,6 +23,14 @@
 `seat.executor()` used to fail when the service was full. It now runs. Set
 miju's `.concurrency(n)` on the worker; without it there is no limit. If the
 service has other work, keep `n` below the capacity.
+
+**Upgrading: cleanup actions now have a limit.** An action registered with
+`ctx.defer` is dropped after 30 seconds, also when it wraps itself in a longer
+`tokio::time::timeout`. Register an action that may need more with
+`ctx.defer_within(name, limit, future)`, or change the limit for the whole
+application with `app.cleanup_grace(limit)`. `Duration::MAX` in either place
+means no limit, as before. A test with a paused Tokio clock that waits for a
+cleanup woken from outside the runtime needs `Duration::MAX` too.
 
 ## [0.3.0]
 

@@ -3,16 +3,23 @@
 //! Actions are registered by the code that acquired a resource and run by the
 //! driver after every scope has drained: consumers' actions before their
 //! providers', and within one rank the most recently registered first. Each
-//! runs once, to completion, and a failure does not skip the rest.
+//! runs once, until it finishes or its limit expires and it is dropped. Neither
+//! a failure nor an expired limit skips the rest.
 #![forbid(unsafe_code)]
 
-use crate::{BoxError, SharedError, contain::panic_message, report::CleanupReport, scope::Label};
+use crate::{
+    BoxError, SharedError,
+    contain::panic_message,
+    report::{CleanupReport, CleanupTimedOut},
+    scope::Label,
+};
 use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll},
+    time::Duration,
 };
 
 pub(crate) type Action = Pin<Box<dyn Future<Output = Result<(), BoxError>> + Send>>;
@@ -22,6 +29,8 @@ pub(crate) struct Deferred {
     sequence: u64,
     pub(crate) label: Label,
     pub(crate) service: Arc<str>,
+    /// This action's own limit, in place of the application's.
+    pub(crate) within: Option<Duration>,
     pub(crate) action: Action,
 }
 
@@ -54,6 +63,7 @@ impl Cleanup {
         rank: usize,
         label: Label,
         service: Arc<str>,
+        within: Option<Duration>,
         rejected: impl FnOnce() -> bool,
         make: impl FnOnce() -> Action,
     ) -> bool {
@@ -68,6 +78,7 @@ impl Cleanup {
             sequence,
             label,
             service,
+            within,
             action: make(),
         });
         true
@@ -142,14 +153,29 @@ impl Cleanup {
     }
 }
 
-/// Run one action to completion. Returns the action's error and its panic.
-/// A panic while dropping the action is reported as its panic too, without
-/// replacing an error the action returned; a panic while polling comes first.
-pub(crate) async fn run(action: Action) -> (Option<SharedError>, Option<Arc<str>>) {
-    let (output, release_panic) = Contained {
+/// Run one action until it finishes, or drop it once `within` has passed.
+/// Returns the action's error and its panic. A panic while dropping the action
+/// is reported as its panic too, without replacing its error; a panic while
+/// polling comes first.
+pub(crate) async fn run(
+    action: Action,
+    within: Duration,
+) -> (Option<SharedError>, Option<Arc<str>>) {
+    let mut contained = Contained {
         action: Some(action),
-    }
-    .await;
+    };
+    let finished = tokio::time::timeout(within, &mut contained).await;
+    let Ok((output, release_panic)) = finished else {
+        // Released here, so that the next action finds what this one held.
+        let release_panic = contained.release();
+        // Tasks it owned, such as in a `JoinSet`, are only marked as aborted. Let
+        // them go too; on a multi-thread runtime they may still need longer.
+        tokio::task::yield_now().await;
+        return (
+            Some(Arc::new(CleanupTimedOut { after: within })),
+            release_panic,
+        );
+    };
     match output {
         Ok(Ok(())) => (None, release_panic),
         Ok(Err(error)) => (Some(Arc::from(error)), release_panic),
@@ -159,6 +185,16 @@ pub(crate) async fn run(action: Action) -> (Option<SharedError>, Option<Arc<str>
 
 struct Contained {
     action: Option<Action>,
+}
+
+impl Contained {
+    /// Drop the action with its captures. Returns its panic, if that panicked.
+    fn release(&mut self) -> Option<Arc<str>> {
+        let action = self.action.take();
+        catch_unwind(AssertUnwindSafe(|| drop(action)))
+            .err()
+            .map(panic_message)
+    }
 }
 
 impl Future for Contained {
@@ -175,10 +211,7 @@ impl Future for Contained {
             Err(payload) => Err(panic_message(payload)),
         };
         // The action's captures are released before its result is published.
-        let action = self.action.take();
-        let release_panic = catch_unwind(AssertUnwindSafe(|| drop(action)))
-            .err()
-            .map(panic_message);
+        let release_panic = self.release();
         Poll::Ready((output, release_panic))
     }
 }
