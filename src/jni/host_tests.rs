@@ -576,3 +576,56 @@ fn startup_failure_is_not_overwritten_by_late_readiness_or_clean_drain() {
         Some(STARTUP_FAILED)
     );
 }
+
+fn failure_and_quick_drain(_args: Vec<String>) -> Result<App, BuildError> {
+    let mut app = App::new();
+    app.service_fn("device", |_ctx| async {
+        Err::<(), BoxError>("device unavailable".into())
+    });
+    Ok(app)
+}
+
+// The entry that never starts takes a moment to drop, which widens the time
+// between the stop and the driver's next status.
+fn failure_and_slow_drain(_args: Vec<String>) -> Result<App, BuildError> {
+    struct SlowDrop;
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            thread::sleep(Duration::from_millis(300));
+        }
+    }
+    let mut app = App::new();
+    app.service_fn("device", |_ctx| async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Err::<(), BoxError>("device unavailable".into())
+    });
+    let capture = SlowDrop;
+    app.service_fn(Spec::new("dependent").after("device"), move |ctx| {
+        let _capture = capture;
+        async move {
+            ctx.ready();
+            ctx.stopping().await;
+            Ok(())
+        }
+    });
+    Ok(app)
+}
+
+#[test]
+fn a_required_failure_before_availability_is_named_as_such() {
+    let quick = std::iter::repeat_n(failure_and_quick_drain as Factory, 50);
+    for factory in quick.chain([failure_and_slow_drain as Factory]) {
+        let bridge = Arc::new(Bridge {
+            slot: Mutex::new(None),
+            factory,
+            timeout: Duration::from_secs(5),
+            version: "test 1".into(),
+        });
+        assert_eq!(bridge.start(Vec::new()), STARTUP_FAILED);
+        until(|| bridge.status() == FAILED);
+        assert_eq!(
+            bridge.last_error(),
+            "required service failed before availability"
+        );
+    }
+}

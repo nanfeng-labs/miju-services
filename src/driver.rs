@@ -15,7 +15,7 @@
 use crate::{
     BoxError, cleanup,
     contain::drop_contained,
-    observe::{Core, Published},
+    observe::Core,
     report::{CleanupReport, Failure, Health, Outcome, Phase, Report, Status},
     scope::{RootEnd, RootLost},
     service::{Context, RootRecord, ServiceCell},
@@ -257,17 +257,7 @@ impl Driver {
                 state.failures.push(Failure::StartupTimeout);
             }
             #[cfg(feature = "tracing")]
-            {
-                for failure in &state.failures[slot.failures_emitted..] {
-                    tracing::warn!(
-                        service = %slot.cell.name,
-                        required = slot.cell.required,
-                        failure = ?failure,
-                        "service failure recorded",
-                    );
-                }
-                slot.failures_emitted = state.failures.len();
-            }
+            let not_emitted = state.failures[slot.failures_emitted..].to_vec();
             // A finite service is initialized by succeeding and draining.
             if slot.cell.finite && drained && !slot.settled {
                 slot.settled = true;
@@ -278,10 +268,22 @@ impl Driver {
                     }
                 }
             }
-            if state.failures.is_empty() {
+            let failed = !state.failures.is_empty();
+            drop(state);
+            // Without the lock: a subscriber may take a snapshot.
+            #[cfg(feature = "tracing")]
+            for failure in not_emitted {
+                slot.failures_emitted += 1;
+                tracing::warn!(
+                    service = %slot.cell.name,
+                    required = slot.cell.required,
+                    ?failure,
+                    "service failure recorded",
+                );
+            }
+            if !failed {
                 continue;
             }
-            drop(state);
             if slot.cell.required {
                 stop_application = true;
             } else if slot.stop_at.is_none() {
@@ -291,7 +293,7 @@ impl Driver {
             }
         }
         if stop_application {
-            self.core.request_stop();
+            self.core.stop_after_required_failure();
         }
     }
 
@@ -338,8 +340,23 @@ impl Driver {
         for slot in &mut self.slots {
             if let Some(entry) = slot.entry.take() {
                 // Never invoked: its captures are released and it counts as drained.
-                drop_contained(entry);
-                slot.cell.state().not_started = true;
+                let release_panic = drop_contained(entry);
+                let mut state = slot.cell.state();
+                state.not_started = true;
+                if release_panic {
+                    state.failures.push(Failure::ReleasePanic);
+                }
+                drop(state);
+                // Without the lock: a subscriber may take a snapshot.
+                #[cfg(feature = "tracing")]
+                if release_panic {
+                    tracing::warn!(
+                        service = %slot.cell.name,
+                        required = slot.cell.required,
+                        failure = ?Failure::ReleasePanic,
+                        "service failure recorded",
+                    );
+                }
                 slot.cell.scope.close();
             }
         }
@@ -406,7 +423,6 @@ impl Driver {
 
     fn publish(&self, phase: Option<Phase>) {
         let mut initialized = true;
-        let mut required_failed = false;
         let mut required_healthy = true;
         let mut unknown = false;
         let mut unhealthy = false;
@@ -416,7 +432,6 @@ impl Driver {
             let failed = !state.failures.is_empty();
             if cell.required {
                 initialized &= state.initialized && !failed;
-                required_failed |= failed;
                 required_healthy &= state.health == Health::Healthy;
                 unhealthy |= failed || state.health == Health::Unhealthy;
                 unknown |= !state.initialized || state.health == Health::Unknown;
@@ -441,25 +456,21 @@ impl Driver {
         } else {
             Phase::Starting
         });
-        let next = Published {
-            status: Status {
-                phase,
-                ready: phase == Phase::Running && initialized && required_healthy,
-                health,
-            },
-            required_failed,
+        let next = Status {
+            phase,
+            ready: phase == Phase::Running && initialized && required_healthy,
+            health,
         };
         self.core.published.send_if_modified(|published| {
             // A stop request may have landed since `phase` was read.
             let mut next = next;
-            if self.core.stop_requested()
-                && matches!(next.status.phase, Phase::Starting | Phase::Running)
+            if self.core.stop_requested() && matches!(next.phase, Phase::Starting | Phase::Running)
             {
-                next.status.phase = Phase::Stopping;
-                next.status.ready = false;
+                next.phase = Phase::Stopping;
+                next.ready = false;
             }
-            let changed = *published != next;
-            *published = next;
+            let changed = published.status != next;
+            published.status = next;
             changed
         });
     }

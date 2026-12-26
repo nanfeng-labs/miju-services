@@ -283,7 +283,8 @@ assert!(report.is_success());
 | Operation | Meaning |
 | --- | --- |
 | `ready()` | Resolves when the application is ready, or with why it will not be. |
-| `status()` / `changed()` | Phase, readiness and health now, or at the next change. |
+| `status()` / `changed()` | Phase, readiness and health now, or at the next change after the call. |
+| `wait_for(condition)` | The first status that satisfies the condition, starting with the current one, or `None` if the application ends without one. Use it to follow the status: `changed()` does not report a change between two calls. |
 | `snapshot()` | Every service and what it still owns, assembled now. |
 | `stop()` | Request dependency-ordered stop. Repeated calls change nothing. |
 | `wait()` | The final report at actual completion, or `Lost` if the driver is gone. |
