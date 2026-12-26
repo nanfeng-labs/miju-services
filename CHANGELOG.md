@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- fix: let an owner abort its own critical work ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))
 - fix: count cleanup actions while they are handed to the driver ([#46](https://github.com/nanfeng-labs/miju-services/pull/46))
 - fix: report a destructor panic of a service that never started ([#45](https://github.com/nanfeng-labs/miju-services/pull/45))
 - test: pin a test future on the stack for Clippy 1.101 ([#44](https://github.com/nanfeng-labs/miju-services/pull/44))

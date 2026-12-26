@@ -615,6 +615,50 @@ async fn one_handle_can_abort_its_own_work() {
 }
 
 #[tokio::test]
+async fn only_a_forced_abort_of_critical_work_fails_its_service() {
+    for forced in [false, true] {
+        let (send, receive) = oneshot::channel();
+        let mut app = App::new();
+        app.shutdown_grace(SOON);
+        app.service_fn("owner", move |ctx| async move {
+            let _ = send.send(ctx.clone());
+            ctx.ready();
+            ctx.stopping().await;
+            Ok(())
+        });
+        let app = app.start().unwrap();
+        let ctx = bounded(receive).await.unwrap();
+        bounded(app.ready()).await.unwrap();
+        let (started, has_started) = oneshot::channel();
+        let work = ctx
+            .spawn(critical("listener"), async move {
+                let _ = started.send(());
+                std::future::pending::<Result<(), BoxError>>().await
+            })
+            .unwrap();
+        bounded(has_started).await.unwrap();
+        if forced {
+            app.stop();
+        } else {
+            work.abort();
+        }
+        assert!(matches!(bounded(work).await, Err(WorkError::Aborted)));
+        if !forced {
+            // The service keeps running and can replace the work it aborted.
+            let replacement = ctx.spawn(critical("listener"), async { Ok::<_, BoxError>(7) });
+            assert_eq!(bounded(replacement.unwrap()).await.unwrap(), 7);
+            tokio::time::sleep(SOON).await;
+            assert!(app.status().ready);
+        }
+        let report = bounded(app.shutdown()).await.unwrap();
+        let service = report.service("owner").unwrap();
+        assert_eq!(service.work.aborted, 1);
+        assert_eq!(service.forced, forced);
+        assert_eq!(service.failures.len(), usize::from(forced));
+    }
+}
+
+#[tokio::test]
 async fn critical_work_fails_its_service_and_stops_the_application() {
     let (send, receive) = oneshot::channel();
     let mut app = App::new();
@@ -1021,4 +1065,54 @@ async fn work_that_panics_is_reported_as_panicked_whatever_its_payload_does() {
     );
     assert_eq!(service.recent_faults.len(), 2);
     assert!(report.is_success());
+}
+
+// Started blocking work ignores the abort, so its own failure still counts.
+#[tokio::test]
+async fn an_owner_abort_does_not_hide_the_works_own_failure() {
+    for ending in ["fails", "panics", "completes"] {
+        let (app, ctx) = owner("owner".into()).await;
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (started, has_started) = oneshot::channel();
+        let work = ctx
+            .spawn_blocking(critical("blocking"), move || {
+                let _ = started.send(());
+                released.recv().unwrap();
+                match ending {
+                    "fails" => Err::<(), BoxError>("own failure".into()),
+                    "panics" => panic!("own panic"),
+                    _ => Ok(()),
+                }
+            })
+            .unwrap();
+        bounded(has_started).await.unwrap();
+        work.abort();
+        release.send(()).unwrap();
+        let completes = ending == "completes";
+        assert_eq!(bounded(work).await.is_ok(), completes, "{ending}");
+        let report = bounded(app.shutdown()).await.unwrap();
+        assert_eq!(report.is_success(), completes, "{ending}: {report}");
+    }
+}
+
+// The service must know of the request before the work can end by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_abort_is_known_before_the_work_ends() {
+    for _ in 0..100 {
+        let (app, ctx) = owner("owner".into()).await;
+        for _ in 0..100 {
+            let (started, has_started) = oneshot::channel();
+            let work = ctx
+                .spawn(critical("listener"), async move {
+                    let _ = started.send(());
+                    std::future::pending::<Result<(), BoxError>>().await
+                })
+                .unwrap();
+            bounded(has_started).await.unwrap();
+            work.abort();
+            assert!(matches!(bounded(work).await, Err(WorkError::Aborted)));
+        }
+        let report = bounded(app.shutdown()).await.unwrap();
+        assert!(report.is_success(), "{report}");
+    }
 }
