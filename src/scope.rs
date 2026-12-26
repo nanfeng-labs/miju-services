@@ -236,12 +236,17 @@ impl Scope {
         started: Option<Arc<AtomicBool>>,
     ) -> Result<LeaseGuard, Rejected> {
         self.0.gate.admit()?;
-        // Named before anything can run under it. The guard now owns the count.
+        Ok(self.reserve(label, kind, started))
+    }
+
+    /// Name what the gate has admitted, before anything can run under it. The
+    /// guard owns the count from here on.
+    fn reserve(&self, label: Label, kind: Kind, started: Option<Arc<AtomicBool>>) -> LeaseGuard {
         let key = self.0.registry.reserve(label, kind, started);
-        Ok(LeaseGuard {
+        LeaseGuard {
             scope: self.0.clone(),
             key,
-        })
+        }
     }
 
     /// Accept asynchronous work, or reject it without polling it.
@@ -255,14 +260,16 @@ impl Scope {
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        self.spawn_with(name.into(), work, true, || {})
-            .map_err(|(rejected, _work)| rejected)
+        let label = name.into();
+        let lease = self.admit(label.clone(), Kind::Task, None)?;
+        Ok(self.spawn_admitted(label, lease, work, true, || {}))
     }
 
-    /// Like [`Scope::spawn`], but the work runs even if stop arrives before
-    /// its first poll, and a rejected future is handed back. For work an
-    /// outside scheduler has already handed over and considers in flight,
-    /// such as a job miju dispatched to `Seat::executor`. It can still be
+    /// Like [`Scope::spawn`], but for work an outside scheduler has already
+    /// handed over and considers in flight, such as a job miju dispatched to
+    /// `Seat::executor`. It is admitted beyond the capacity, because refusing
+    /// it would lose it, and runs even if stop arrives before its first poll.
+    /// Only a closed scope refuses it and hands it back. It can still be
     /// aborted after the grace period.
     #[cfg(feature = "miju")]
     pub(crate) fn spawn_dispatched<F, T, E>(
@@ -275,29 +282,30 @@ impl Scope {
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        self.spawn_with(name.into(), work, false, || {})
+        if let Err(rejected) = self.0.gate.admit_beyond_capacity() {
+            return Err((rejected, work));
+        }
+        let label = name.into();
+        let lease = self.reserve(label.clone(), Kind::Task, None);
+        Ok(self.spawn_admitted(label, lease, work, false, || {}))
     }
 
-    /// The four admission steps, with a seam between spawn and install that
-    /// the abort-handshake test uses to hold the submitter there.
-    fn spawn_with<F, T, E>(
+    /// The last two of the four admission steps, after the gate has admitted
+    /// the work and the registry has named it. The seam between spawn and
+    /// install lets the abort-handshake test hold the submitter there.
+    fn spawn_admitted<F, T, E>(
         &self,
         label: Label,
+        lease: LeaseGuard,
         work: F,
         cancel_unstarted: bool,
         between_spawn_and_install: impl FnOnce(),
-    ) -> Result<Work<T>, (Rejected, F)>
+    ) -> Work<T>
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        // 1 and 2: admit, then name the work before anything can run under it.
-        // A refused future goes back to the caller unpolled.
-        let lease = match self.admit(label.clone(), Kind::Task, None) {
-            Ok(lease) => lease,
-            Err(rejected) => return Err((rejected, work)),
-        };
         let key = lease.key;
         let (sender, receiver) = slot::slot();
         // 3: spawn. On a multi-thread runtime the task may start right away.
@@ -318,7 +326,7 @@ impl Scope {
         between_spawn_and_install();
         // 4: install; aborts at once if the abort pass already ran.
         self.0.registry.install(key, abort.clone());
-        Ok(Work { receiver, abort })
+        Work { receiver, abort }
     }
 
     /// Accept blocking work, or reject it without calling it.
@@ -453,7 +461,13 @@ impl Scope {
 impl ScopeInner {
     /// Count one ending and remember its fault. Wakes the driver only for a
     /// critical fault: an ordinary completion is not a lifecycle event.
-    fn record(&self, label: &Label, error: Option<&WorkError>, release_panic: bool) {
+    fn record(
+        &self,
+        label: &Label,
+        error: Option<&WorkError>,
+        owner_abort: bool,
+        release_panic: bool,
+    ) {
         let counters = &self.counters;
         let counter = match error {
             None => &counters.completed,
@@ -469,7 +483,13 @@ impl ScopeInner {
         let Some(error) = error else {
             return;
         };
-        let critical = label.is_critical() && !matches!(error, WorkError::Cancelled);
+        let failed = match error {
+            WorkError::Failed(_) | WorkError::Panicked(_) => true,
+            // The owner may drop its own work, unless the abort pass came to it.
+            WorkError::Aborted => !owner_abort || self.forced.load(Ordering::Acquire),
+            WorkError::Cancelled => false,
+        };
+        let critical = label.is_critical() && failed;
         let fault = Fault {
             label: label.clone(),
             error: error.clone(),
@@ -519,7 +539,14 @@ impl<T> WorkDone<T> {
     /// Record the ending, hand the result over, then release the lease.
     fn publish(self, result: Result<T, WorkError>, release_panic: bool) {
         let scope = &self.lease.scope;
-        scope.record(&self.label, result.as_ref().err(), release_panic);
+        let owner_abort =
+            matches!(result, Err(WorkError::Aborted)) && self.sender.abort_requested();
+        scope.record(
+            &self.label,
+            result.as_ref().err(),
+            owner_abort,
+            release_panic,
+        );
         // Offer the result. One nobody holds is dropped before the release.
         let unclaimed = self.sender.complete(result);
         if drop_contained(unclaimed) {
@@ -734,8 +761,10 @@ pub struct Work<T> {
 
 impl<T> Work<T> {
     /// Ask this one work item to stop being polled. Blocking work that has
-    /// started is not affected.
+    /// started is not affected. Aborting [`critical`] work this way does not
+    /// fail its service.
     pub fn abort(&self) {
+        self.receiver.request_abort();
         self.abort.abort();
     }
 }
@@ -773,8 +802,11 @@ mod tests {
         let submitter = {
             let (scope, started) = (scope.clone(), started.clone());
             std::thread::spawn(move || {
-                scope.spawn_with(
-                    Label::from("held"),
+                let label = Label::from("held");
+                let lease = scope.admit(label.clone(), Kind::Task, None).unwrap();
+                scope.spawn_admitted(
+                    label,
+                    lease,
                     async move {
                         started.store(true, Ordering::SeqCst);
                         std::future::pending::<Result<(), BoxError>>().await
@@ -799,9 +831,7 @@ mod tests {
             "admitted work is listed before its handle is installed"
         );
         resume.send(()).unwrap();
-        let Ok(work) = submitter.join().unwrap() else {
-            panic!("a fresh scope admits the work")
-        };
+        let work = submitter.join().unwrap();
 
         let outcome = tokio::time::timeout(Duration::from_secs(5), work)
             .await
@@ -816,5 +846,39 @@ mod tests {
         })
         .await
         .expect("the aborted task never released its count");
+    }
+
+    fn pending_critical_work(scope: &Scope) -> Work<()> {
+        scope
+            .spawn(
+                critical("listener"),
+                std::future::pending::<Result<(), BoxError>>(),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_owner_abort_does_not_hide_a_forced_one() {
+        let scope = Scope::new(8, Handle::current(), Arc::new(Notify::new()));
+        let work = pending_critical_work(&scope);
+        tokio::task::yield_now().await;
+        scope.stop();
+        scope.abort();
+        work.abort();
+        assert!(matches!(work.await, Err(WorkError::Aborted)));
+        assert!(scope.critical_fault().is_some());
+    }
+
+    #[test]
+    fn critical_work_lost_with_its_runtime_is_a_fault() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let scope = Scope::new(8, runtime.handle().clone(), Arc::new(Notify::new()));
+        let _work = pending_critical_work(&scope);
+        runtime.block_on(tokio::task::yield_now());
+        drop(runtime);
+        assert_eq!(scope.counters().aborted, 1);
+        assert!(scope.critical_fault().is_some());
     }
 }
