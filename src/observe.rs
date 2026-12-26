@@ -182,17 +182,35 @@ impl Core {
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
-        let (cleanup, current_cleanup, pending_cleanup) = self.cleanup.observe();
-        Snapshot {
-            status: self.status(),
-            services: self
+        loop {
+            let status = self.status();
+            // Services first: their code may register a cleanup action and then
+            // be released. The other order could miss both.
+            let services = self
                 .services
                 .iter()
                 .map(|cell| Self::service_snapshot(cell))
-                .collect(),
-            cleanup,
-            current_cleanup,
-            pending_cleanup,
+                .collect();
+            let (cleanup, current_cleanup, pending_cleanup) = self.cleanup.observe();
+            let begun = current_cleanup.is_some() || !cleanup.is_empty();
+            if begun
+                && matches!(
+                    status.phase,
+                    Phase::Starting | Phase::Running | Phase::Stopping
+                )
+            {
+                // Cleanup begins only after every service has drained and the
+                // phase has changed, but this status and these services are from
+                // before. Read again; the phase cannot go back.
+                continue;
+            }
+            return Snapshot {
+                status,
+                services,
+                cleanup,
+                current_cleanup,
+                pending_cleanup,
+            };
         }
     }
 }
