@@ -98,7 +98,8 @@ pub enum Failure {
     StartupTimeout,
     /// Critical work failed.
     Work(Fault),
-    /// A destructor panicked while the root was being released.
+    /// A destructor panicked while the root was being released, or while the
+    /// captures of a root that was never invoked were.
     ReleasePanic,
     /// The root was aborted after its grace period.
     Forced,
