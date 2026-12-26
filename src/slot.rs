@@ -22,6 +22,8 @@ enum State<T> {
 struct Inner<T> {
     state: State<T>,
     handle_gone: bool,
+    /// The handle asked for the work to be aborted.
+    abort_requested: bool,
 }
 
 struct Shared<T> {
@@ -39,12 +41,18 @@ pub(crate) fn slot<T>() -> (Sender<T>, Receiver<T>) {
         inner: Mutex::new(Inner {
             state: State::Pending(None),
             handle_gone: false,
+            abort_requested: false,
         }),
     });
     (Sender(shared.clone()), Receiver(shared))
 }
 
 impl<T> Sender<T> {
+    pub(crate) fn abort_requested(&self) -> bool {
+        let inner = self.0.inner.lock().expect("the slot runs no user code");
+        inner.abort_requested
+    }
+
     /// Offer the outcome. `None` means the handle now owns it. `Some` hands it
     /// back because the handle is gone; the caller drops it before releasing.
     pub(crate) fn complete(self, outcome: T) -> Option<T> {
@@ -62,6 +70,13 @@ impl<T> Sender<T> {
             waker.wake();
         }
         None
+    }
+}
+
+impl<T> Receiver<T> {
+    pub(crate) fn request_abort(&self) {
+        let mut inner = self.0.inner.lock().expect("the slot runs no user code");
+        inner.abort_requested = true;
     }
 }
 

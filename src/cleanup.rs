@@ -75,11 +75,11 @@ impl Cleanup {
 
     /// Close registration and return the actions in the order they must run.
     pub(crate) fn take_ordered(&self) -> Vec<Deferred> {
-        let mut actions = {
-            let mut stack = self.stack.lock().expect("the stack runs no user code");
-            stack.closed = true;
-            std::mem::take(&mut stack.actions)
-        };
+        // Held until the actions are listed as pending, so that `observe` always
+        // finds them in one of the two places.
+        let mut stack = self.stack.lock().expect("the stack runs no user code");
+        stack.closed = true;
+        let mut actions = std::mem::take(&mut stack.actions);
         // Consumers before providers, then last registered first.
         actions.sort_by_key(|action| std::cmp::Reverse((action.rank, action.sequence)));
         let mut progress = self.progress.lock().expect("progress runs no user code");
@@ -112,8 +112,8 @@ impl Cleanup {
         Option<(Arc<str>, Label)>,
         Vec<(Arc<str>, Label)>,
     ) {
+        let stack = self.stack.lock().expect("the stack runs no user code");
         let registered: Vec<_> = {
-            let stack = self.stack.lock().expect("the stack runs no user code");
             let mut actions: Vec<_> = stack
                 .actions
                 .iter()

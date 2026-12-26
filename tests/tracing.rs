@@ -2,12 +2,14 @@
 //! test-local subscriber. The library installs none.
 #![cfg(feature = "tracing")]
 
-use miju_services::{App, BoxError};
+use miju_services::{App, BoxError, Observer, Spec};
 use std::{
     fmt::{self, Write as _},
-    future::pending,
+    future::{Future, pending},
     io,
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{Arc, Mutex, mpsc},
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 use tracing::{
@@ -204,4 +206,89 @@ fn a_clean_run_emits_no_warnings() {
     assert_eq!(capture.count("application stopping"), 1);
     let terminated = capture.find("application terminated").unwrap();
     assert!(terminated.fields.contains("success=true"), "{terminated:?}");
+}
+
+/// Takes a snapshot inside every event, as a subscriber that adds the state of
+/// the application to its output does.
+#[derive(Default)]
+struct Snapshots {
+    capture: Capture,
+    observer: Arc<Mutex<Option<Observer>>>,
+}
+
+impl Subscriber for Snapshots {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        self.capture.enabled(metadata)
+    }
+    fn new_span(&self, span: &Attributes<'_>) -> Id {
+        self.capture.new_span(span)
+    }
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+    fn event(&self, event: &Event<'_>) {
+        if let Some(observer) = &*self.observer.lock().unwrap() {
+            let _ = observer.snapshot();
+        }
+        self.capture.event(event);
+    }
+    fn enter(&self, _: &Id) {}
+    fn exit(&self, _: &Id) {}
+}
+
+// Two failures at once of a service that ran, one of a service that never started.
+#[test]
+fn a_subscriber_can_take_a_snapshot_when_a_failure_is_recorded() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("capture panicked on drop");
+        }
+    }
+    impl Future for PanicsOnDrop {
+        type Output = Result<(), BoxError>;
+        fn poll(self: Pin<&mut Self>, _: &mut TaskContext<'_>) -> Poll<Self::Output> {
+            Poll::Ready(Err(io::Error::other("broken on purpose").into()))
+        }
+    }
+    let subscriber = Snapshots::default();
+    let (capture, slot) = (subscriber.capture.clone(), subscriber.observer.clone());
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _default = tracing::subscriber::set_default(subscriber);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut app = App::new();
+                app.service_fn("broken", |_| PanicsOnDrop);
+                let bomb = PanicsOnDrop;
+                app.service_fn(Spec::new("waiting").after("broken"), move |_| {
+                    let _bomb = bomb;
+                    async { Ok(()) }
+                });
+                let handle = app.start().unwrap();
+                *slot.lock().unwrap() = Some(handle.observer());
+                assert!(!handle.wait().await.unwrap().is_success());
+            });
+        done.send(()).unwrap();
+    });
+    finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the driver waits for a lock that it holds itself");
+    let failures: Vec<_> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.message == "service failure recorded")
+        .collect();
+    let expected = [
+        ("service=broken", "broken on purpose"),
+        ("service=broken", "ReleasePanic"),
+        ("service=waiting", "ReleasePanic"),
+    ];
+    assert_eq!(failures.len(), expected.len(), "{failures:?}");
+    for (event, (service, failure)) in failures.iter().zip(expected) {
+        assert!(event.fields.contains(service), "{event:?}");
+        assert!(event.fields.contains(failure), "{event:?}");
+    }
 }

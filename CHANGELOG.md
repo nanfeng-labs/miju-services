@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- fix: run a dispatched job when the scope is full ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
+- fix: let an owner abort its own critical work ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))
+- fix: count cleanup actions while they are handed to the driver ([#46](https://github.com/nanfeng-labs/miju-services/pull/46))
+- fix: report a destructor panic of a service that never started ([#45](https://github.com/nanfeng-labs/miju-services/pull/45))
 - test: pin a test future on the stack for Clippy 1.101 ([#44](https://github.com/nanfeng-labs/miju-services/pull/44))
 - feat: add wait\_for to follow the status without missing a change ([#43](https://github.com/nanfeng-labs/miju-services/pull/43))
 - fix: report why a stop happened together with the stop ([#42](https://github.com/nanfeng-labs/miju-services/pull/42))
@@ -11,6 +15,13 @@
 - fix: contain the destructor of a panic payload ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
 
 - fix: contain a panicking work error conversion ([#32](https://github.com/nanfeng-labs/miju-services/pull/32))
+
+### Changed
+
+**Upgrading: a service's capacity no longer limits its miju jobs.** A job on
+`seat.executor()` used to fail when the service was full. It now runs. Set
+miju's `.concurrency(n)` on the worker; without it there is no limit. If the
+service has other work, keep `n` below the capacity.
 
 ## [0.3.0]
 
