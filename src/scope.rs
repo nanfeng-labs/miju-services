@@ -236,12 +236,17 @@ impl Scope {
         started: Option<Arc<AtomicBool>>,
     ) -> Result<LeaseGuard, Rejected> {
         self.0.gate.admit()?;
-        // Named before anything can run under it. The guard now owns the count.
+        Ok(self.reserve(label, kind, started))
+    }
+
+    /// Name what the gate has admitted, before anything can run under it. The
+    /// guard owns the count from here on.
+    fn reserve(&self, label: Label, kind: Kind, started: Option<Arc<AtomicBool>>) -> LeaseGuard {
         let key = self.0.registry.reserve(label, kind, started);
-        Ok(LeaseGuard {
+        LeaseGuard {
             scope: self.0.clone(),
             key,
-        })
+        }
     }
 
     /// Accept asynchronous work, or reject it without polling it.
@@ -255,14 +260,16 @@ impl Scope {
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        self.spawn_with(name.into(), work, true, || {})
-            .map_err(|(rejected, _work)| rejected)
+        let label = name.into();
+        let lease = self.admit(label.clone(), Kind::Task, None)?;
+        Ok(self.spawn_admitted(label, lease, work, true, || {}))
     }
 
-    /// Like [`Scope::spawn`], but the work runs even if stop arrives before
-    /// its first poll, and a rejected future is handed back. For work an
-    /// outside scheduler has already handed over and considers in flight,
-    /// such as a job miju dispatched to `Seat::executor`. It can still be
+    /// Like [`Scope::spawn`], but for work an outside scheduler has already
+    /// handed over and considers in flight, such as a job miju dispatched to
+    /// `Seat::executor`. It is admitted beyond the capacity, because refusing
+    /// it would lose it, and runs even if stop arrives before its first poll.
+    /// Only a closed scope refuses it and hands it back. It can still be
     /// aborted after the grace period.
     #[cfg(feature = "miju")]
     pub(crate) fn spawn_dispatched<F, T, E>(
@@ -275,29 +282,30 @@ impl Scope {
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        self.spawn_with(name.into(), work, false, || {})
+        if let Err(rejected) = self.0.gate.admit_beyond_capacity() {
+            return Err((rejected, work));
+        }
+        let label = name.into();
+        let lease = self.reserve(label.clone(), Kind::Task, None);
+        Ok(self.spawn_admitted(label, lease, work, false, || {}))
     }
 
-    /// The four admission steps, with a seam between spawn and install that
-    /// the abort-handshake test uses to hold the submitter there.
-    fn spawn_with<F, T, E>(
+    /// The last two of the four admission steps, after the gate has admitted
+    /// the work and the registry has named it. The seam between spawn and
+    /// install lets the abort-handshake test hold the submitter there.
+    fn spawn_admitted<F, T, E>(
         &self,
         label: Label,
+        lease: LeaseGuard,
         work: F,
         cancel_unstarted: bool,
         between_spawn_and_install: impl FnOnce(),
-    ) -> Result<Work<T>, (Rejected, F)>
+    ) -> Work<T>
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
         T: Send + 'static,
         E: Into<BoxError> + Send + 'static,
     {
-        // 1 and 2: admit, then name the work before anything can run under it.
-        // A refused future goes back to the caller unpolled.
-        let lease = match self.admit(label.clone(), Kind::Task, None) {
-            Ok(lease) => lease,
-            Err(rejected) => return Err((rejected, work)),
-        };
         let key = lease.key;
         let (sender, receiver) = slot::slot();
         // 3: spawn. On a multi-thread runtime the task may start right away.
@@ -318,7 +326,7 @@ impl Scope {
         between_spawn_and_install();
         // 4: install; aborts at once if the abort pass already ran.
         self.0.registry.install(key, abort.clone());
-        Ok(Work { receiver, abort })
+        Work { receiver, abort }
     }
 
     /// Accept blocking work, or reject it without calling it.
@@ -794,8 +802,11 @@ mod tests {
         let submitter = {
             let (scope, started) = (scope.clone(), started.clone());
             std::thread::spawn(move || {
-                scope.spawn_with(
-                    Label::from("held"),
+                let label = Label::from("held");
+                let lease = scope.admit(label.clone(), Kind::Task, None).unwrap();
+                scope.spawn_admitted(
+                    label,
+                    lease,
                     async move {
                         started.store(true, Ordering::SeqCst);
                         std::future::pending::<Result<(), BoxError>>().await
@@ -820,9 +831,7 @@ mod tests {
             "admitted work is listed before its handle is installed"
         );
         resume.send(()).unwrap();
-        let Ok(work) = submitter.join().unwrap() else {
-            panic!("a fresh scope admits the work")
-        };
+        let work = submitter.join().unwrap();
 
         let outcome = tokio::time::timeout(Duration::from_secs(5), work)
             .await
