@@ -22,7 +22,7 @@ use std::{
     future::{Future, pending},
     io,
     path::PathBuf,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -266,7 +266,7 @@ fn bootstrap_closes_the_output_when_there_is_no_runtime_and_keeps_the_original_e
     let app = prebuilt::assemble(settings(), output.clone());
     // The writer and uncontended mutex complete immediately without a runtime;
     // ordinary bootstrap never promises to drive arbitrary async rollback this way.
-    let mut running = Box::pin(prebuilt::finish(app, output, pending::<io::Result<()>>()));
+    let mut running = pin!(prebuilt::finish(app, output, pending::<io::Result<()>>()));
     let Poll::Ready(Err(error)) = running
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))

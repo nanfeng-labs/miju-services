@@ -565,7 +565,8 @@ fn owner_body(
             }
             tokio::select! {
                 biased;
-                report = &mut wait => {
+                // `ready` resolves at every ending and names the cause: observe it first.
+                report = &mut wait, if !observe_ready => {
                     generation.observe_stopping()?;
                     return report.map_err(|_| ());
                 }

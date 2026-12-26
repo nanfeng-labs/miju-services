@@ -121,6 +121,82 @@ async fn an_explicit_health_declaration_survives_ready() {
 }
 
 #[tokio::test]
+async fn wait_for_starts_with_the_current_status_and_sees_later_ones() {
+    let (send, receive) = oneshot::channel();
+    let mut app = App::new();
+    app.service_fn("device", |ctx| async move {
+        let _ = send.send(ctx.clone());
+        idle(ctx).await
+    });
+    let app = app.start().unwrap();
+    let ctx = bounded(receive).await.unwrap();
+    let ready = bounded(app.wait_for(|status| status.ready)).await;
+    assert_eq!(ready, Some(app.status()));
+    assert_eq!(bounded(app.wait_for(|_| true)).await, ready);
+
+    let degraded = app.wait_for(|status| status.health == Health::Degraded);
+    tokio::pin!(degraded);
+    assert!(
+        timeout(Duration::from_millis(50), &mut degraded)
+            .await
+            .is_err()
+    );
+    ctx.set_health(Health::Degraded);
+    let status = bounded(degraded).await.unwrap();
+    assert_eq!((status.phase, status.ready), (Phase::Running, false));
+    assert!(bounded(app.shutdown()).await.unwrap().is_success());
+}
+
+#[tokio::test]
+async fn wait_for_reports_an_end_that_came_before_the_wait() {
+    let mut app = App::new();
+    app.service_fn("device", idle);
+    let app = app.start().unwrap();
+    bounded(app.ready()).await.unwrap();
+    let seen = app.status();
+    let waiting = tokio::spawn({
+        let observer = app.observer();
+        async move {
+            observer
+                .wait_for(|status| status.health == Health::Degraded)
+                .await
+        }
+    });
+    bounded(app.shutdown()).await.unwrap();
+
+    let last = bounded(app.wait_for(|now| *now != seen)).await.unwrap();
+    assert_eq!(last.phase, Phase::Terminated);
+    assert_eq!(bounded(app.wait_for(|now| *now != last)).await, None);
+    assert_eq!(bounded(waiting).await.unwrap(), None);
+}
+
+#[test]
+fn wait_for_ends_when_the_driver_is_lost() {
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    };
+    let hosting = runtime();
+    let app = hosting.block_on(async {
+        let mut app = App::new();
+        app.service_fn("device", idle);
+        let app = app.start().unwrap();
+        bounded(app.ready()).await.unwrap();
+        app
+    });
+    let mut seen = app.status();
+    drop(hosting);
+    runtime().block_on(async {
+        while let Some(now) = bounded(app.wait_for(|now| *now != seen)).await {
+            seen = now;
+        }
+    });
+    assert_eq!(seen.phase, Phase::Lost);
+}
+
+#[tokio::test]
 async fn stop_withdraws_readiness_at_once_and_is_only_a_request() {
     let mut app = App::new();
     app.service("idle", idle);
@@ -172,6 +248,58 @@ async fn a_required_failure_or_natural_completion_ends_the_application_without_a
             .iter()
             .all(|service| service.initialized && service.phase == ServicePhase::Done)
     );
+}
+
+/// The stop pass is held in user code: the cause is there with the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_required_failure_before_readiness_is_the_reason_ready_reports() {
+    struct HeldDrop(mpsc::Receiver<()>);
+    impl Drop for HeldDrop {
+        fn drop(&mut self) {
+            let _ = self.0.recv_timeout(Duration::from_secs(5));
+        }
+    }
+    let (release, held) = mpsc::channel();
+    let capture = HeldDrop(held);
+    let mut app = App::new();
+    app.service_fn("device", |_ctx| async {
+        Err::<(), BoxError>("device unavailable".into())
+    });
+    app.service_fn(Spec::new("dependent").after("device"), move |ctx| {
+        let _capture = capture;
+        idle(ctx)
+    });
+    let app = app.start().unwrap();
+    let outcome = bounded(app.ready()).await;
+    let Err(NotReady::Failed(snapshot)) = outcome else {
+        panic!("the required failure came first: {outcome:?}");
+    };
+    assert_eq!(snapshot.service("device").unwrap().failures.len(), 1);
+    assert_eq!(
+        (app.status().phase, app.status().health),
+        (Phase::Stopping, Health::Unhealthy)
+    );
+    release.send(()).unwrap();
+    assert!(!bounded(app.wait()).await.unwrap().is_success());
+    assert!(matches!(app.ready().await, Err(NotReady::Failed(_))));
+}
+
+#[tokio::test]
+async fn a_failure_while_stopping_does_not_replace_the_stop_request_as_the_reason() {
+    let (send, receive) = oneshot::channel();
+    let mut app = App::new();
+    app.service_fn("device", move |ctx| async move {
+        let _ = send.send(());
+        ctx.stopping().await;
+        Err::<(), BoxError>("close failed".into())
+    });
+    let app = app.start().unwrap();
+    bounded(receive).await.unwrap();
+    app.stop();
+    assert!(matches!(app.ready().await, Err(NotReady::Stopped(_))));
+    assert!(!bounded(app.wait()).await.unwrap().is_success());
+    assert_eq!(app.status().health, Health::Unhealthy);
+    assert!(matches!(app.ready().await, Err(NotReady::Stopped(_))));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1513,4 +1641,183 @@ async fn a_provider_ending_after_the_application_stop_is_not_exited_early() {
         report.is_success(),
         "orderly stop reported as failure: {report}"
     );
+}
+
+#[tokio::test]
+async fn a_destructor_panic_in_a_service_that_never_started_is_reported() {
+    struct PanicsOnDrop;
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            panic!("capture panicked on drop");
+        }
+    }
+    for required in [true, false] {
+        let mut app = App::new();
+        app.service_fn("provider", |ctx| async move {
+            // Never ready, so the consumer still waits when the stop arrives.
+            ctx.stopping().await;
+            Ok(())
+        });
+        let capture = PanicsOnDrop;
+        let mut consumer = Spec::new("consumer").after("provider");
+        if !required {
+            consumer = consumer.optional();
+        }
+        app.service_fn(consumer, move |_ctx| {
+            let _capture = capture;
+            async { Ok(()) }
+        });
+        let handle = app.start().unwrap();
+        tokio::task::yield_now().await;
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        let consumer = report.service("consumer").unwrap();
+        assert!(matches!(consumer.outcome, Some(Outcome::NotStarted)));
+        assert!(matches!(consumer.failures[..], [Failure::ReleasePanic]));
+        assert_eq!(report.is_success(), !required);
+    }
+}
+
+#[test]
+fn a_snapshot_never_reports_zero_outstanding_while_cleanup_is_pending() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+    };
+    const ACTIONS: usize = 50_000;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let undercounts = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let registered = Arc::new(AtomicBool::new(false));
+    runtime.block_on(async {
+        let mut app = App::new();
+        {
+            let (ran, registered) = (ran.clone(), registered.clone());
+            app.service_fn(Spec::new("owner").finite(), move |ctx| async move {
+                for _ in 0..ACTIONS {
+                    let ran = ran.clone();
+                    ctx.defer("close", async move {
+                        ran.fetch_add(1, SeqCst);
+                        Ok::<(), BoxError>(())
+                    })
+                    .map_err(|_| "rejected")?;
+                }
+                registered.store(true, SeqCst);
+                // Give the observer time to start spinning before the drain.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(())
+            });
+        }
+        let handle = app.start().unwrap();
+        let observer = handle.observer();
+        let spinner = {
+            let (ran, undercounts, done, registered) = (
+                ran.clone(),
+                undercounts.clone(),
+                done.clone(),
+                registered.clone(),
+            );
+            std::thread::spawn(move || {
+                while !done.load(SeqCst) {
+                    // Only once every action is registered: before that,
+                    // an empty count can be true.
+                    if !registered.load(SeqCst) {
+                        continue;
+                    }
+                    let total = observer.snapshot().outstanding_total();
+                    let finished = ran.load(SeqCst);
+                    if total == 0 && finished < ACTIONS {
+                        undercounts.fetch_add(1, SeqCst);
+                    }
+                }
+            })
+        };
+        let report = handle.wait().await.unwrap();
+        done.store(true, SeqCst);
+        spinner.join().unwrap();
+        assert!(report.is_success());
+    });
+    assert_eq!(ran.load(SeqCst), ACTIONS);
+    assert_eq!(
+        undercounts.load(SeqCst),
+        0,
+        "snapshots reported nothing outstanding while cleanup actions had not run"
+    );
+}
+
+/// Takes snapshots as fast as it can while small applications come and go.
+#[test]
+fn a_snapshot_during_shutdown_does_not_contradict_itself() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (observers, started) =
+        mpsc::sync_channel::<(miju_services::Observer, [Arc<AtomicBool>; 2])>(0);
+    let sampler = std::thread::spawn(move || {
+        let (mut nothing_left, mut too_early) = (0, 0);
+        for (observer, [entered, ran]) in started {
+            loop {
+                // From here until the action has run, something is outstanding.
+                let owned = entered.load(SeqCst);
+                let snapshot = observer.snapshot();
+                let phase = snapshot.status.phase;
+                let begun = snapshot.current_cleanup.is_some() || !snapshot.cleanup.is_empty();
+                let held = snapshot
+                    .services
+                    .iter()
+                    .any(|service| service.outstanding_total > 0);
+                let stopping = matches!(phase, Phase::Starting | Phase::Running | Phase::Stopping);
+                too_early += usize::from(begun && (held || stopping));
+                let nothing = snapshot.outstanding_total() == 0;
+                nothing_left += usize::from(owned && nothing && !ran.load(SeqCst));
+                if phase == Phase::Terminated {
+                    break;
+                }
+            }
+        }
+        (nothing_left, too_early)
+    });
+    runtime.block_on(async {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            let [entered, ran] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+            let mut app = App::new();
+            for index in 0..12 {
+                app.service_fn(Spec::new(format!("other-{index}")).finite(), |_ctx| async {
+                    Ok(())
+                });
+            }
+            let (enter, done) = (entered.clone(), ran.clone());
+            app.service_fn(Spec::new("owner").finite(), move |ctx| async move {
+                enter.store(true, SeqCst);
+                ctx.defer("close", async move {
+                    done.store(true, SeqCst);
+                    Ok::<(), BoxError>(())
+                })
+                .map_err(|_| "rejected")?;
+                Ok(())
+            });
+            let handle = app.start().unwrap();
+            observers.send((handle.observer(), [entered, ran])).unwrap();
+            handle.wait().await.unwrap();
+        }
+    });
+    drop(observers);
+    let (nothing_left, too_early) = sampler.join().unwrap();
+    assert_eq!(nothing_left, 0, "a pending cleanup action was missing");
+    assert_eq!(too_early, 0, "cleanup was shown beside undrained services");
 }
