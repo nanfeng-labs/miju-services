@@ -42,7 +42,6 @@ pub(crate) struct Core {
     pub(crate) services: Vec<Arc<ServiceCell>>,
     pub(crate) cleanup: Cleanup,
     pub(crate) report: OnceLock<Arc<Report>>,
-    lost: AtomicBool,
     pub(crate) started: Instant,
 }
 
@@ -63,7 +62,6 @@ impl Core {
             services,
             cleanup: Cleanup::default(),
             report: OnceLock::new(),
-            lost: AtomicBool::new(false),
             started: Instant::now(),
         })
     }
@@ -112,15 +110,10 @@ impl Core {
     }
 
     pub(crate) fn mark_lost(&self) {
-        self.lost.store(true, Ordering::Release);
         self.published.send_modify(|published| {
             published.status.phase = Phase::Lost;
             published.status.ready = false;
         });
-    }
-
-    fn is_lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -317,7 +310,7 @@ impl Observer {
         let mut published = self.core.published.subscribe();
         loop {
             let current = *published.borrow_and_update();
-            if self.core.is_lost() {
+            if current.status.phase == Phase::Lost {
                 return Err(self.lost().into());
             }
             if current.status.ready {
@@ -342,11 +335,11 @@ impl Observer {
     pub async fn wait(&self) -> Result<Arc<Report>, Lost> {
         let mut published = self.core.published.subscribe();
         loop {
-            published.mark_unchanged();
+            let phase = published.borrow_and_update().status.phase;
             if let Some(report) = self.core.report.get() {
                 return Ok(report.clone());
             }
-            if self.core.is_lost() {
+            if phase == Phase::Lost {
                 return Err(self.lost());
             }
             if published.changed().await.is_err() {

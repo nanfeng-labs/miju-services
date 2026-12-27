@@ -1506,6 +1506,93 @@ fn runtime_loss_before_the_driver_runs_releases_captures_without_invoking_them()
     assert_eq!(lost.snapshot.status.phase, Phase::Lost);
 }
 
+/// One look at a future's result.
+fn poll_once<T>(future: impl Future<Output = T>) -> Option<T> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(future).poll(&mut cx) {
+        std::task::Poll::Ready(output) => Some(output),
+        std::task::Poll::Pending => None,
+    }
+}
+
+#[test]
+fn a_wait_that_finds_the_driver_lost_sees_that_phase() {
+    for _ in 0..500 {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let app = {
+            let mut app = App::new();
+            app.service_fn("device", idle);
+            let _context = runtime.enter();
+            app.start().unwrap()
+        };
+        std::thread::scope(|scope| {
+            // Constant reading delays the driver when it publishes the loss, so
+            // that the two waits below get to look in the middle of it.
+            for _ in 0..3 {
+                scope.spawn(|| while app.status().phase != Phase::Lost {});
+            }
+            let wait = scope.spawn(|| {
+                loop {
+                    if let Some(end) = poll_once(app.wait()) {
+                        break end.unwrap_err();
+                    }
+                }
+            });
+            let ready = scope.spawn(|| {
+                loop {
+                    match poll_once(app.ready()) {
+                        None => {}
+                        Some(Err(NotReady::Lost(lost))) => break lost,
+                        Some(other) => panic!("not reported as a loss: {other:?}"),
+                    }
+                }
+            });
+            drop(runtime);
+            for lost in [wait, ready].map(|thread| thread.join().unwrap()) {
+                assert_eq!(lost.snapshot.status.phase, Phase::Lost);
+            }
+        });
+    }
+}
+
+#[test]
+fn a_loss_wakes_the_waits_that_are_already_parked() {
+    /// Looks again from inside the wake-up: the latest a waiter may look.
+    struct Look(AppHandle, AtomicUsize);
+    impl std::task::Wake for Look {
+        fn wake(self: Arc<Self>) {
+            assert!(matches!(poll_once(self.0.wait()), Some(Err(_))));
+            assert!(matches!(
+                poll_once(self.0.ready()),
+                Some(Err(NotReady::Lost(_)))
+            ));
+            self.1.fetch_add(1, SeqCst);
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let app = {
+        let mut app = App::new();
+        app.service_fn("device", idle);
+        let _context = runtime.enter();
+        app.start().unwrap()
+    };
+    let look = Arc::new(Look(app.clone(), AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(look.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut wait = std::pin::pin!(app.wait());
+    let mut ready = std::pin::pin!(app.ready());
+    assert!(wait.as_mut().poll(&mut cx).is_pending());
+    assert!(ready.as_mut().poll(&mut cx).is_pending());
+    drop(runtime);
+    assert_eq!(look.1.load(SeqCst), 2);
+}
+
 /// Returns an error at once and panics when it is dropped.
 struct ErrorThenDropPanic(Arc<AtomicBool>);
 
