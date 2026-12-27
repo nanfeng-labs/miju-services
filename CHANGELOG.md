@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- fix: contain release panics of unstarted services and pending cleanup ([#50](https://github.com/nanfeng-labs/miju-services/pull/50))
 - feat!: limit how long each cleanup action may run ([#49](https://github.com/nanfeng-labs/miju-services/pull/49))
 - fix: run a dispatched job when the scope is full ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
 - fix: let an owner abort its own critical work ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))

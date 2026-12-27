@@ -61,6 +61,13 @@ impl Slot {
     }
 }
 
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // An entry is left only when the driver is lost; see `cleanup::Contained`.
+        drop_contained(self.entry.take());
+    }
+}
+
 /// Publishes the loss of the driver if it is dropped before the report.
 struct Guard(Arc<Core>);
 

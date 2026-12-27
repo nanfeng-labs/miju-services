@@ -1875,6 +1875,120 @@ async fn a_destructor_panic_in_a_service_that_never_started_is_reported() {
     }
 }
 
+/// Panics whenever it is dropped, except while another panic already unwinds:
+/// there a second one would abort the process, so it is only counted.
+struct PanicsOnDrop(Arc<Drops>);
+
+#[derive(Default)]
+struct Drops {
+    all: AtomicUsize,
+    while_unwinding: AtomicUsize,
+}
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        self.0.all.fetch_add(1, SeqCst);
+        if std::thread::panicking() {
+            self.0.while_unwinding.fetch_add(1, SeqCst);
+        } else {
+            panic!("capture panicked on drop");
+        }
+    }
+}
+
+fn hosting() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn losing_the_driver_contains_the_destructors_of_all_unstarted_services() {
+    for driver_ran in [false, true] {
+        let drops = Arc::new(Drops::default());
+        let runtime = hosting();
+        let app = runtime.block_on(async {
+            let entered = Arc::new(Notify::new());
+            let mut app = App::new();
+            {
+                let entered = entered.clone();
+                app.service_fn("provider", move |ctx| async move {
+                    entered.notify_one();
+                    ctx.stopping().await;
+                    Ok(())
+                });
+            }
+            for index in 0..3 {
+                let capture = PanicsOnDrop(drops.clone());
+                app.service_fn(
+                    Spec::new(format!("consumer-{index}")).after("provider"),
+                    move |_ctx| {
+                        let _capture = capture;
+                        async { Ok(()) }
+                    },
+                );
+            }
+            let app = app.start().unwrap();
+            if driver_ran {
+                bounded(entered.notified()).await;
+            }
+            app
+        });
+        drop(runtime);
+        assert_eq!(drops.all.load(SeqCst), 3);
+        assert_eq!(drops.while_unwinding.load(SeqCst), 0, "{driver_ran}");
+        let lost = hosting().block_on(app.wait()).unwrap_err();
+        assert_eq!(lost.snapshot.status.phase, Phase::Lost);
+    }
+}
+
+#[test]
+fn losing_the_driver_contains_the_destructors_of_all_cleanup_actions() {
+    for cleanup_ran in [false, true] {
+        let drops = Arc::new(Drops::default());
+        let runtime = hosting();
+        let app = runtime.block_on(async {
+            let entered = Arc::new(Notify::new());
+            let mut app = App::new();
+            {
+                let (entered, drops) = (entered.clone(), drops.clone());
+                app.service_fn(Spec::new("owner").finite(), move |ctx| async move {
+                    for _ in 0..3 {
+                        let capture = PanicsOnDrop(drops.clone());
+                        ctx.defer("waits", async move {
+                            let _capture = capture;
+                            Ok::<_, BoxError>(())
+                        })?;
+                    }
+                    // Registered last, so it runs first.
+                    let (running, capture) = (entered.clone(), PanicsOnDrop(drops));
+                    ctx.defer("runs", async move {
+                        let _capture = capture;
+                        running.notify_one();
+                        std::future::pending::<Result>().await
+                    })?;
+                    if !cleanup_ran {
+                        entered.notify_one();
+                        ctx.stopping().await;
+                    }
+                    Ok(())
+                });
+            }
+            let app = app.start().unwrap();
+            bounded(entered.notified()).await;
+            app
+        });
+        drop(runtime);
+        let lost = hosting().block_on(app.wait()).unwrap_err();
+        assert_eq!(lost.snapshot.status.phase, Phase::Lost);
+        // Actions the driver had not taken yet go with the last handle.
+        drop(app);
+        assert_eq!(drops.all.load(SeqCst), 4);
+        assert_eq!(drops.while_unwinding.load(SeqCst), 0, "{cleanup_ran}");
+    }
+}
+
 #[test]
 fn a_snapshot_never_reports_zero_outstanding_while_cleanup_is_pending() {
     use std::sync::{
