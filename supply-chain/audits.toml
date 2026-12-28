@@ -66,3 +66,15 @@ who = "Codex (AI-assisted review)"
 criteria = "safe-to-deploy"
 delta = "1.0.229 -> 1.0.230"
 notes = "The generated inherent impls for remote types omit the automatically_derived attribute. Macro dependencies and the Rust minimum are unchanged."
+
+[[audits.thiserror]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "2.0.21 -> 2.0.24"
+notes = "Reviewed the checksum-verified crates.io delta. The facade pins thiserror-impl 2.0.24. The build script, compiler probe and runtime code are identical. The test suite raises the minimum version of trybuild."
+
+[[audits.thiserror-impl]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "2.0.21 -> 2.0.24"
+notes = "Reviewed the checksum-verified crates.io delta. The derive parser accepts field shorthand after a colon in struct literals. Format bound inference trims whitespace and leaves malformed references to rustc. The macro dependencies and Rust 1.77 minimum are identical."
