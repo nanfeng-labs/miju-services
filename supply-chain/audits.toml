@@ -37,6 +37,12 @@ criteria = "safe-to-deploy"
 delta = "0.2.0 -> 0.2.1"
 notes = "Reviewed the published 0.2.0 to 0.2.1 source and manifest delta against the release commit. Runtime changes are confined to Monitor: retain an observed signal error outside the terminator future and yield with an explicit wake after successful restart. No public type, unsafe code, I/O boundary, or third-party dependency requirement changes. Reviewed regression tests for both changes and isolated restart ablations. The 0.2.0 exemption remains the baseline; dependencies require separate coverage."
 
+[[audits.mio]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "1.2.4 -> 1.2.6"
+notes = "Reviewed the checksum-verified release delta. Windows named pipe operations retain their pipe and buffers through completion and discard stale completions by operation ID. Unix socket address lengths are bounded. Platform changes also cover QNX, Emscripten and BSD kqueue."
+
 [[audits.pin-project-lite]]
 who = "Codex (AI-assisted review)"
 criteria = "safe-to-deploy"
@@ -78,3 +84,15 @@ who = "Codex (AI-assisted review)"
 criteria = "safe-to-deploy"
 delta = "2.0.21 -> 2.0.24"
 notes = "Reviewed the checksum-verified crates.io delta. The derive parser accepts field shorthand after a colon in struct literals. Format bound inference trims whitespace and leaves malformed references to rustc. The macro dependencies and Rust 1.77 minimum are identical."
+
+[[audits.tokio]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+delta = "1.54.2 -> 1.55.0"
+notes = "Reviewed the checksum-verified release delta. Raw waker clones increment the Arc count and by-reference wakes retain the borrowed count. Oneshot completion clears the sender task flag before taking its waker. Timer re-registration releases the wheel lock before waking. Windows API declarations link directly to kernel32.dll through windows-link."
+
+[[audits.windows-link]]
+who = "Codex (AI-assisted review)"
+criteria = "safe-to-deploy"
+version = "0.101.0"
+notes = "Reviewed the complete checksum-verified no_std crate. Its link macro emits extern declarations and matching function pointer aliases, validates ordinal ranges at compile time and uses raw-dylib on Windows. The crate has no dependencies or build script."
