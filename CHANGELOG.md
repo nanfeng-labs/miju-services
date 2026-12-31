@@ -4,6 +4,8 @@
 
 ## [0.4.0](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.0)
 
+- bump: to v0.4.0 ([#54](https://github.com/nanfeng-labs/miju-services/pull/54))
+
 ### Upgrading to v0.4.0
 
 - **miju 0.4.0 integration.** This release requires `miju` 0.4.0 (and uses `miju-cron` 0.4.0 in examples and tests). Update `miju-services` and the miju crates used by your application to `0.4.0` together so that task and backend types match.
