@@ -2,37 +2,37 @@
 
 ## [Unreleased]
 
-- fix: let a lost driver be seen only with its phase ([#51](https://github.com/nanfeng-labs/miju-services/pull/51))
-- fix: contain release panics of unstarted services and pending cleanup ([#50](https://github.com/nanfeng-labs/miju-services/pull/50))
-- feat!: limit how long each cleanup action may run ([#49](https://github.com/nanfeng-labs/miju-services/pull/49))
-- fix: run a dispatched job when the scope is full ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
-- fix: let an owner abort its own critical work ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))
-- fix: count cleanup actions while they are handed to the driver ([#46](https://github.com/nanfeng-labs/miju-services/pull/46))
-- fix: report a destructor panic of a service that never started ([#45](https://github.com/nanfeng-labs/miju-services/pull/45))
-- test: pin a test future on the stack for Clippy 1.101 ([#44](https://github.com/nanfeng-labs/miju-services/pull/44))
-- feat: add wait\_for to follow the status without missing a change ([#43](https://github.com/nanfeng-labs/miju-services/pull/43))
-- fix: report why a stop happened together with the stop ([#42](https://github.com/nanfeng-labs/miju-services/pull/42))
-- fix(ci): handle Dependabot updates ([#39](https://github.com/nanfeng-labs/miju-services/pull/39))
-- fix(deps): replace yanked Serde 1.0.229 with 1.0.230 ([#35](https://github.com/nanfeng-labs/miju-services/pull/35))
-- deps: update pin-project-lite to 0.2.19 ([#34](https://github.com/nanfeng-labs/miju-services/pull/34))
-- fix: contain the destructor of a panic payload ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
+## [0.4.0](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.0)
 
-- fix: contain a panicking work error conversion ([#32](https://github.com/nanfeng-labs/miju-services/pull/32))
+### Upgrading to v0.4.0
 
-### Changed
+- **miju 0.4.0 integration.** This release requires `miju` 0.4.0 (and uses `miju-cron` 0.4.0 in examples and tests). Update `miju-services` and the miju crates used by your application to `0.4.0` together so that task and backend types match.
+- **A service's capacity no longer limits its miju jobs.** A job on `seat.executor()` used to fail when the service was full. It now runs. Set miju's `.concurrency(n)` on the worker; without it there is no limit. If the service has other work, keep `n` below the capacity. ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
+- **Cleanup actions now have a 30-second limit.** An action registered with `ctx.defer` is dropped after 30 seconds, also when it wraps itself in a longer `tokio::time::timeout`. Register an action that may need more with `ctx.defer_within(name, limit, future)`, or change the limit for the whole application with `app.cleanup_grace(limit)`. `Duration::MAX` in either place means no limit, as before. A test with a paused Tokio clock that waits for a cleanup woken from outside the runtime needs `Duration::MAX` too. ([#49](https://github.com/nanfeng-labs/miju-services/pull/49))
 
-**Upgrading: a service's capacity no longer limits its miju jobs.** A job on
-`seat.executor()` used to fail when the service was full. It now runs. Set
-miju's `.concurrency(n)` on the worker; without it there is no limit. If the
-service has other work, keep `n` below the capacity.
+### Added
 
-**Upgrading: cleanup actions now have a limit.** An action registered with
-`ctx.defer` is dropped after 30 seconds, also when it wraps itself in a longer
-`tokio::time::timeout`. Register an action that may need more with
-`ctx.defer_within(name, limit, future)`, or change the limit for the whole
-application with `app.cleanup_grace(limit)`. `Duration::MAX` in either place
-means no limit, as before. A test with a paused Tokio clock that waits for a
-cleanup woken from outside the runtime needs `Duration::MAX` too.
+- Add `Observer::wait_for` and `AppHandle::wait_for` to follow status without missing a change. ([#43](https://github.com/nanfeng-labs/miju-services/pull/43))
+- Add `App::cleanup_grace`, `Context::defer_within`, and `report::CleanupTimedOut` to bound how long each cleanup action may run. ([#49](https://github.com/nanfeng-labs/miju-services/pull/49))
+
+### Fixes
+
+- Let a lost driver be seen only with its phase. ([#51](https://github.com/nanfeng-labs/miju-services/pull/51))
+- Contain release panics of unstarted services and pending cleanup. ([#50](https://github.com/nanfeng-labs/miju-services/pull/50))
+- Run a dispatched job when the scope is full. ([#48](https://github.com/nanfeng-labs/miju-services/pull/48))
+- Let an owner abort its own critical work. ([#47](https://github.com/nanfeng-labs/miju-services/pull/47))
+- Count cleanup actions while they are handed to the driver. ([#46](https://github.com/nanfeng-labs/miju-services/pull/46))
+- Report a destructor panic of a service that never started. ([#45](https://github.com/nanfeng-labs/miju-services/pull/45))
+- Report why a stop happened together with the stop. ([#42](https://github.com/nanfeng-labs/miju-services/pull/42))
+- Contain the destructor of a panic payload. ([#33](https://github.com/nanfeng-labs/miju-services/pull/33))
+- Contain a panicking work error conversion. ([#32](https://github.com/nanfeng-labs/miju-services/pull/32))
+- Add regression tests verifying in-stream jobs are released when one panics on drop (fixed in `miju` 0.4.0).
+
+### Dependencies and maintenance
+
+- **Security and yank fixes:** replace yanked `serde` 1.0.229 with 1.0.230 (including the dev-dependency manifest requirement). ([#35](https://github.com/nanfeng-labs/miju-services/pull/35))
+- **Dependency updates:** bump `tokio` (1.54.1 → 1.55.0), `thiserror` (2.0.21 → 2.0.24), `jni` (0.22.4 → 0.22.5), `tracing` (0.1.44 → 0.1.45), `pin-project-lite` (0.2.17 → 0.2.19), and `clap` (4.6.8 → 4.6.10). ([#29](https://github.com/nanfeng-labs/miju-services/pull/29)) ([#30](https://github.com/nanfeng-labs/miju-services/pull/30)) ([#31](https://github.com/nanfeng-labs/miju-services/pull/31)) ([#34](https://github.com/nanfeng-labs/miju-services/pull/34)) ([#36](https://github.com/nanfeng-labs/miju-services/pull/36)) ([#37](https://github.com/nanfeng-labs/miju-services/pull/37)) ([#38](https://github.com/nanfeng-labs/miju-services/pull/38)) ([#52](https://github.com/nanfeng-labs/miju-services/pull/52)) ([#53](https://github.com/nanfeng-labs/miju-services/pull/53))
+- **CI and tests:** handle Dependabot updates in PR checks; pin a test future on the stack for Clippy 1.101. ([#39](https://github.com/nanfeng-labs/miju-services/pull/39)) ([#44](https://github.com/nanfeng-labs/miju-services/pull/44))
 
 ## [0.3.0]
 

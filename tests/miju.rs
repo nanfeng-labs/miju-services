@@ -1,4 +1,4 @@
-//! miju Workers and Monitors as services, against miju 0.3.0.
+//! miju Workers and Monitors as services, against miju 0.4.0.
 
 use miju::{
     backend::{Backend, BackendConfig, finalize::Ephemeral},
@@ -12,7 +12,7 @@ use miju_services::{
     App, AppHandle, BoxError, RunError, Spec,
     miju::{AdapterError, MijuStats, monitor, worker},
     report::Failure,
-    scope::Kind,
+    scope::{Kind, Lease},
 };
 use std::{
     collections::VecDeque,
@@ -804,6 +804,94 @@ async fn jobs_beyond_the_capacity_are_all_released_at_grace_expiry() {
     let service = report.service("jobs").unwrap();
     assert!(service.forced);
     assert_eq!(service.work.aborted, JOBS as u64);
+}
+
+/// A handler whose jobs never finish, share one lease and panic when dropped.
+fn stuck_jobs(
+    lease: Lease,
+    entered: Arc<AtomicUsize>,
+    dropped: Arc<AtomicUsize>,
+) -> impl Fn(u32) -> Pin<Box<dyn Future<Output = ()> + Send>> + Clone + Send + Sync + 'static {
+    struct PanicsOnDrop(Arc<AtomicUsize>);
+    impl Drop for PanicsOnDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, SeqCst);
+            panic!("destructor panics");
+        }
+    }
+    let lease = Arc::new(lease);
+    move |_job: u32| {
+        let captures = (lease.clone(), PanicsOnDrop(dropped.clone()));
+        let entered = entered.clone();
+        Box::pin(async move {
+            let _captures = captures;
+            entered.fetch_add(1, SeqCst);
+            std::future::pending::<()>().await;
+        })
+    }
+}
+
+// miju drops all jobs of a stream together. A panicking destructor in one must
+// not keep the others, or the lease they share, from being released.
+#[tokio::test]
+async fn in_stream_jobs_are_all_released_at_grace_expiry() {
+    let (backend, _) = Scripted::new((1..=3).map(Step::Job), Tail::Pending);
+    let (entered, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut app = App::new();
+    app.shutdown_grace(Duration::from_millis(50));
+    {
+        let (entered, dropped) = (entered.clone(), dropped.clone());
+        app.service(
+            "jobs",
+            worker(move |seat| {
+                let lease = seat.scope().lease("held").unwrap();
+                WorkerBuilder::new(&seat)
+                    .backend(backend)
+                    .build(stuck_jobs(lease, entered, dropped))
+                    .stream()
+            }),
+        );
+    }
+    let app = app.start().unwrap();
+    until(|| entered.load(SeqCst) == 3).await;
+    app.stop();
+    let report = bounded(app.wait()).await.unwrap();
+    assert_eq!(dropped.load(SeqCst), 3);
+    assert!(report.service("jobs").unwrap().forced);
+}
+
+#[tokio::test]
+async fn in_stream_jobs_are_all_released_when_a_monitor_restarts_their_worker() {
+    let (entered, dropped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut app = App::new();
+    {
+        let (entered, dropped) = (entered.clone(), dropped.clone());
+        app.service(
+            "fleet",
+            monitor(move |seat| {
+                Monitor::new()
+                    .should_restart(|worker, _error| worker.restarts() < 1)
+                    .register(move |generation| {
+                        let (backend, _) = if generation == 0 {
+                            let jobs = (1..=3).map(Step::Job);
+                            Scripted::new(jobs.chain([Step::Error("0")]), Tail::Pending)
+                        } else {
+                            Scripted::new([], Tail::Pending)
+                        };
+                        let lease = seat.scope().lease("held").unwrap();
+                        WorkerBuilder::new("fleet-worker")
+                            .backend(backend)
+                            .build(stuck_jobs(lease, entered.clone(), dropped.clone()))
+                    })
+            }),
+        );
+    }
+    let app = app.start().unwrap();
+    until(|| dropped.load(SeqCst) > 0).await;
+    app.stop();
+    let report = bounded(app.wait()).await.unwrap();
+    assert_eq!(dropped.load(SeqCst), 3);
+    assert!(report.is_success(), "{report}");
 }
 
 /// Fails its first attempt after the test lets it go, then succeeds.

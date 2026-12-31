@@ -655,9 +655,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "miju"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cc0fa82154739eb6804174ab19044decfc1fcc842ba4b00b7e830b3db8f6493"
+checksum = "0e2b38dcfb225d2d276be320163f2abc39dcc4bafddc11469af4692358e08160"
 dependencies = [
  "miju-core",
  "pin-project",
@@ -667,9 +667,9 @@ dependencies = [
 
 [[package]]
 name = "miju-core"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3311af1d4e4c1f2cc5f360d6f2d46c539d9a4991f6423fd021fd8ff92e30c416"
+checksum = "47bdbc40970a8dbf37eab67e54122c6e7033faadec6f15e76d527cee4253d017"
 dependencies = [
  "futures-channel",
  "futures-core",
@@ -679,6 +679,7 @@ dependencies = [
  "pin-project",
  "rand 0.10.3",
  "thiserror",
+ "tokio",
  "tower-layer",
  "tower-service",
  "ulid",
@@ -686,9 +687,9 @@ dependencies = [
 
 [[package]]
 name = "miju-cron"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1eb7c9e1d59a08bbab52e98f621969b6a8d488f4001260c4ea2851d05f9992f9"
+checksum = "113f1894f7563cd8a74a19b9dfceda3ea104f8f6cbfe03e6ab9c73f781861f6e"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -702,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "miju-services"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "clap",

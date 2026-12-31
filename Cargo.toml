@@ -1,6 +1,6 @@
 [package]
 name = "miju-services"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -31,7 +31,7 @@ pin-project-lite = "0.2.16"
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", default-features = false, optional = true }
 document-features = { version = "0.2.12", optional = true }
-miju = { version = "0.3.0", default-features = false, optional = true }
+miju = { version = "0.4.0", default-features = false, optional = true }
 futures-core = { version = "0.3.31", default-features = false, optional = true }
 
 jni = { version = "0.22.4", default-features = false, optional = true }
@@ -41,13 +41,13 @@ axum = { version = "0.8.9", default-features = false, features = ["tokio", "http
 http-body = "1.0.1"
 tokio-tungstenite = "0.30.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
-miju = { version = "0.3.0", default-features = false, features = ["retry", "timeout", "limit"] }
-miju-cron = { version = "0.3.0", default-features = false, features = ["cron"] }
+miju = { version = "0.4.0", default-features = false, features = ["retry", "timeout", "limit"] }
+miju-cron = { version = "0.4.0", default-features = false, features = ["cron"] }
 cron = "0.17.0"
 tower = { version = "0.5.3", default-features = false, features = ["limit", "util"] }
 clap = { version = "4.6.7", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "test-util", "signal", "fs", "io-util", "net"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
