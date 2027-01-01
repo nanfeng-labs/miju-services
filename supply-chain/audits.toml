@@ -31,11 +31,29 @@ criteria = "safe-to-deploy"
 delta = "0.2.0 -> 0.2.1"
 notes = "Reviewed the published package delta against the release commit. Rust implementation sources are unchanged; updates are limited to package metadata, documentation or generated lockfiles, and internal miju dependency requirements moving to 0.2.1. No new runtime dependencies, build scripts or unsafe code. The 0.2.0 exemption remains the baseline; internal dependencies are reviewed separately."
 
+[[audits.miju]]
+who = "RivTian"
+criteria = "safe-to-deploy"
+delta = "0.3.0 -> 0.4.0"
+notes = "Reviewed the 0.3.0 to 0.4.0 source and manifest delta (catch_panic drops panic payloads safely, sentry restores the hub a task started on, lib.rs docs updated). Manifest bumps miju-core to 0.4.0, optional metrics to 0.25.1, and dev-dep metrics-exporter-prometheus to 0.19.0. No unsafe code or build scripts. Internal dependencies are reviewed separately."
+
 [[audits.miju-core]]
 who = "Codex (AI-assisted source review)"
 criteria = "safe-to-deploy"
 delta = "0.2.0 -> 0.2.1"
 notes = "Reviewed the published 0.2.0 to 0.2.1 source and manifest delta against the release commit. Runtime changes are confined to Monitor: retain an observed signal error outside the terminator future and yield with an explicit wake after successful restart. No public type, unsafe code, I/O boundary, or third-party dependency requirement changes. Reviewed regression tests for both changes and isolated restart ablations. The 0.2.0 exemption remains the baseline; dependencies require separate coverage."
+
+[[audits.miju-core]]
+who = "RivTian"
+criteria = "safe-to-deploy"
+delta = "0.3.0 -> 0.4.0"
+notes = "Reviewed the 0.3.0 to 0.4.0 source and manifest delta. Adds tokio (sync, and rt under `shared`) and SharedCapacity / WorkerBuilder::share_capacity. Contains concurrency, liveness and correctness fixes across worker lifecycle and control races, destructor panic containment, circuit breaker consecutive failures/pause/duplicate handling, backoff overflow, Monitor terminator and event handlers, shared/pipe/memory sink per-handle flush results, pipe backpressure limit (1,024), shared operation fairness, 100 ms room flush, failed-send idempotency key tracking, and persistence/poll-strategy wakeups. Workspace forbids unsafe code; no build scripts or new I/O/network access. Dependencies require separate coverage."
+
+[[audits.miju-cron]]
+who = "RivTian"
+criteria = "safe-to-run"
+delta = "0.3.0 -> 0.4.0"
+notes = "Reviewed the 0.3.0 to 0.4.0 source and manifest delta. Updates miju-core (and dev-deps miju, miju-file-storage) to 0.4.0, and fixes fluent builder schedule progression across DST/clock changes in src/schedule/builder.rs. No unsafe code, build scripts, or new runtime dependencies."
 
 [[audits.mio]]
 who = "Codex (AI-assisted review)"
