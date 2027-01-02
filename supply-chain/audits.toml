@@ -37,6 +37,12 @@ criteria = "safe-to-deploy"
 delta = "0.3.0 -> 0.4.0"
 notes = "Reviewed the 0.3.0 to 0.4.0 source and manifest delta (catch_panic drops panic payloads safely, sentry restores the hub a task started on, lib.rs docs updated). Manifest bumps miju-core to 0.4.0, optional metrics to 0.25.1, and dev-dep metrics-exporter-prometheus to 0.19.0. No unsafe code or build scripts. Internal dependencies are reviewed separately."
 
+[[audits.miju]]
+who = "RivTian"
+criteria = "safe-to-deploy"
+delta = "0.4.0 -> 0.4.1"
+notes = "Reviewed the 0.4.0 to 0.4.1 source and manifest delta against the release commit. Manifest bumps miju-core to 0.4.1 and updates README installation snippets; no Rust implementation changes, unsafe code, or build scripts. Internal dependencies are reviewed separately."
+
 [[audits.miju-core]]
 who = "Codex (AI-assisted source review)"
 criteria = "safe-to-deploy"
@@ -48,6 +54,12 @@ who = "RivTian"
 criteria = "safe-to-deploy"
 delta = "0.3.0 -> 0.4.0"
 notes = "Reviewed the 0.3.0 to 0.4.0 source and manifest delta. Adds tokio (sync, and rt under `shared`) and SharedCapacity / WorkerBuilder::share_capacity. Contains concurrency, liveness and correctness fixes across worker lifecycle and control races, destructor panic containment, circuit breaker consecutive failures/pause/duplicate handling, backoff overflow, Monitor terminator and event handlers, shared/pipe/memory sink per-handle flush results, pipe backpressure limit (1,024), shared operation fairness, 100 ms room flush, failed-send idempotency key tracking, and persistence/poll-strategy wakeups. Workspace forbids unsafe code; no build scripts or new I/O/network access. Dependencies require separate coverage."
+
+[[audits.miju-core]]
+who = "RivTian"
+criteria = "safe-to-deploy"
+delta = "0.4.0 -> 0.4.1"
+notes = "Reviewed the 0.4.0 to 0.4.1 source and manifest delta against the release commit. Contains destructor panic containment across inner futures and Monitor, MemorySink permitted send lock waiting and idempotency key tracking on readiness/flush errors, flush_epoch expiration of stale failed-flush ownership, ReadyProbeWaker isolation of Shared 2-step self-wakes, nested Shared leftover batch isolation and pre-shared flush error reporting, and Pipe close wakeup, source-error room release, closing grace fairness, and failed-flush backoff fixes. Workspace forbids unsafe code; no build scripts or new dependencies."
 
 [[audits.miju-cron]]
 who = "RivTian"

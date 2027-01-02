@@ -1,4 +1,4 @@
-//! miju Workers and Monitors as services, against miju 0.4.0.
+//! miju Workers and Monitors as services, against miju 0.4.1.
 
 use miju::{
     backend::{Backend, BackendConfig, finalize::Ephemeral},

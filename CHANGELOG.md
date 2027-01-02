@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
-- fix: mark lost before emitting and contain driver tracing panics ([#55](https://github.com/nanfeng-labs/miju-services/pull/55))
+## [0.4.1](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.1)
+
+- bump: to v0.4.1 ([#56](https://github.com/nanfeng-labs/miju-services/pull/56))
+
+### Fixes
+
+- Mark the lifecycle driver lost before emitting the lost tracing event, publish the final report before emitting application terminated, and contain panics raised by tracing subscribers or `Debug` formatting in `Driver` and `Guard`. ([#55](https://github.com/nanfeng-labs/miju-services/pull/55))
+
+### Dependencies
+
+- Require `miju` 0.4.1 (picking up `miju-core` 0.4.1 sink, pipe, `Shared`, and destructor-panic containment fixes) and record `0.4.0 -> 0.4.1` `cargo-vet` delta audits.
 
 ## [0.4.0](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.0)
 
