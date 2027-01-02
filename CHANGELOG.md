@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- fix: harden JNI boundary, periodic stop\_on\_error, and stop guards ([#57](https://github.com/nanfeng-labs/miju-services/pull/57))
+
 ## [0.4.1](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.1)
 
 - bump: to v0.4.1 ([#56](https://github.com/nanfeng-labs/miju-services/pull/56))
