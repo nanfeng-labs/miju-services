@@ -1,7 +1,7 @@
 <!-- 导航中的文件链接保持绝对路径，并固定到本次发布版本。 -->
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nanfeng-labs/miju-services/v0.4.1/assets/miju-services-header.svg" alt="miju-services" width="560" />
+  <img src="https://raw.githubusercontent.com/nanfeng-labs/miju-services/v0.4.2/assets/miju-services-header.svg" alt="miju-services" width="560" />
 </p>
 
 <h1 align="center">miju-services</h1>
@@ -25,7 +25,7 @@
   <a href="https://www.rust-lang.org/">
     <img src="https://img.shields.io/badge/MSRV-1.89-orange.svg?logo=rust" alt="Rust 1.89 或更新版本" />
   </a>
-  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/LICENSE">
+  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/LICENSE">
     <img src="https://img.shields.io/github/license/nanfeng-labs/miju-services" alt="MIT 许可证" />
   </a>
 </div>
@@ -33,7 +33,7 @@
 <br />
 
 <div align="center">
-  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/README.md">English</a> · 简体中文
+  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/README.md">English</a> · 简体中文
 </div>
 
 <br />
@@ -66,11 +66,11 @@
 
 需要 **Rust 1.89+**，以及启用了时间功能的 Tokio 运行时。
 
-下方示例使用 `0.4.1` API。0.3 与 0.2 源码不兼容；[CHANGELOG](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/CHANGELOG.md) 附有迁移对照表。
+下方示例使用 `0.4.2` API。0.3 与 0.2 源码不兼容；[CHANGELOG](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/CHANGELOG.md) 附有迁移对照表。
 
 ```toml
 [dependencies]
-miju-services = "0.4.1"
+miju-services = "0.4.2"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "signal"] }
 ```
 
@@ -135,7 +135,7 @@ app.run_until(tokio::signal::ctrl_c()).await?;
 # }
 ```
 
-服务在 Worker 真正 `Start` 时就绪，这不代表远端 backend 已就绪；有限 Worker（`Spec::finite()`，用于有限计划）在其来源耗尽并排空后才算初始化完成。任务在 Worker 的 stream 内运行；Worker 加上 `.parallelize(seat.executor())` 时，任务作为该服务的受管工作运行。两种方式下，所有处理函数结束后服务才算排空，miju 已派发的任务即使先遇到停止也会运行，除非 stream 本身提前结束（例如第二次 backend 错误）。executor 上的任务占用服务容量，但不受其限制，因为 miju 已经取出了它们；请用 miju 的 `.concurrency(n)` 限制数量；服务还有其他工作时，`n` 应小于容量。Worker 用普通 `tokio::spawn` 派生的任务不在服务的管理范围内。backend 失败会使服务失败；任务错误计入 `MijuStats`，不使服务失败。Monitor 是一个分组服务，其重启会被记录，但本身不使报告失败。Worker 或 Monitor 的宽限期到期时仍在运行的处理函数会被中断：持久化 backend 在孤儿超时后重新投递该任务，内存或 cron backend 则丢失它，报告注明该服务被强制结束。见 [worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_worker.rs) 与 [monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_monitor.rs)。
+服务在 Worker 真正 `Start` 时就绪，这不代表远端 backend 已就绪；有限 Worker（`Spec::finite()`，用于有限计划）在其来源耗尽并排空后才算初始化完成。任务在 Worker 的 stream 内运行；Worker 加上 `.parallelize(seat.executor())` 时，任务作为该服务的受管工作运行。两种方式下，所有处理函数结束后服务才算排空，miju 已派发的任务即使先遇到停止也会运行，除非 stream 本身提前结束（例如第二次 backend 错误）。executor 上的任务占用服务容量，但不受其限制，因为 miju 已经取出了它们；请用 miju 的 `.concurrency(n)` 限制数量；服务还有其他工作时，`n` 应小于容量。Worker 用普通 `tokio::spawn` 派生的任务不在服务的管理范围内。backend 失败会使服务失败；任务错误计入 `MijuStats`，不使服务失败。Monitor 是一个分组服务，其重启会被记录，但本身不使报告失败。Worker 或 Monitor 的宽限期到期时仍在运行的处理函数会被中断：持久化 backend 在孤儿超时后重新投递该任务，内存或 cron backend 则丢失它，报告注明该服务被强制结束。见 [worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_worker.rs) 与 [monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_monitor.rs)。
 
 简单的轮询操作不需要队列：
 
@@ -155,7 +155,7 @@ app.service("device-status", periodic::every(Duration::from_secs(5), || async {
 
 `every` 在每轮完成后等待一个周期；`.on_grid()` 使用固定时间槽，跳过长轮次错过的槽。若一轮在第 0 秒开始、第 8 秒结束，周期为五秒，则下一轮分别在第 13 秒或第 10 秒开始。各轮在服务内依次执行，首轮立即运行（`.first_after_period()` 可推迟），一轮的错误先记录再进入下个周期（`.stop_on_error()` 则使服务失败）。没有隐藏的重试。`every_with` 为每轮传入 `Round`，并保留具体错误类型。
 
-日历任务[直接以 miju-cron 作为 backend](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/cron_worker.rs)。进阶的[有界队列示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/bounded_queue_rounds.rs)在 miju 执行外增加应用自有的接纳、同目标重叠策略和最终回执。其容量覆盖排队与运行中的工作；停止时完成已取出的任务并取消其余任务。`MemoryStorage` 本身无界，仅限制 Worker 并发不能限制积压。
+日历任务[直接以 miju-cron 作为 backend](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/cron_worker.rs)。进阶的[有界队列示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/bounded_queue_rounds.rs)在 miju 执行外增加应用自有的接纳、同目标重叠策略和最终回执。其容量覆盖排队与运行中的工作；停止时完成已取出的任务并取消其余任务。`MemoryStorage` 本身无界，仅限制 Worker 并发不能限制积压。
 
 ## 示例
 
@@ -165,22 +165,22 @@ app.service("device-status", periodic::every(Duration::from_secs(5), || async {
 
 | 示例 | 重点 |
 | --- | --- |
-| [basic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/basic.rs) | 注册一个函数，运行至 Ctrl-C。 |
-| [shared_resource](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/shared_resource.rs) | 类型化设置、具体 `Service`，以及以资源形式移交预先构建的存储。 |
-| [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/configured_app/README.md) | 多配置来源、类型化设置、集中装配与文件清理。 |
-| [watched_settings](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/watched_settings.rs) | 每轮不可变快照与应用自有的配置更新。 |
-| [startup_failure](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/startup_failure.rs) | 必要初始化失败时无须宿主信号即退出。 |
-| [managed_work](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/managed_work.rs) | 有限前置步骤与服务所属后台工作。 |
-| [operational_host](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/operational_host.rs) | 从启动起观察失败，并明确选择第二次信号策略。 |
-| [embedded_runtime](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/embedded_runtime.rs) | 有界等待、仍被持有的责任，以及之后的实际结束。 |
-| [miju_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_worker.rs) | 构建一次真实 miju Worker 并管理其生命周期。 |
-| [miju_monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_monitor.rs) | 接入分组，保留上游重启与整体结果语义。 |
-| [periodic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/periodic.rs) | 一个周期与一个异步操作，无须队列。 |
-| [cron_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/cron_worker.rs) | 直接通过 miju-cron backend 进行日历调度。 |
-| [bounded_queue_rounds](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/bounded_queue_rounds.rs) | 进阶：有界接纳、重叠策略、最终回执与排队任务取消。 |
-| [http](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/http.rs) | 提供业务路由，绑定后就绪，等待实际释放。 |
-| [websocket](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/websocket.rs) | 101 前接纳，保留升级责任，限制会话关闭时间。 |
-| [udp](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/udp.rs) | 丢弃过载，排空已接纳数据报。 |
+| [basic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/basic.rs) | 注册一个函数，运行至 Ctrl-C。 |
+| [shared_resource](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/shared_resource.rs) | 类型化设置、具体 `Service`，以及以资源形式移交预先构建的存储。 |
+| [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/configured_app/README.md) | 多配置来源、类型化设置、集中装配与文件清理。 |
+| [watched_settings](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/watched_settings.rs) | 每轮不可变快照与应用自有的配置更新。 |
+| [startup_failure](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/startup_failure.rs) | 必要初始化失败时无须宿主信号即退出。 |
+| [managed_work](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/managed_work.rs) | 有限前置步骤与服务所属后台工作。 |
+| [operational_host](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/operational_host.rs) | 从启动起观察失败，并明确选择第二次信号策略。 |
+| [embedded_runtime](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/embedded_runtime.rs) | 有界等待、仍被持有的责任，以及之后的实际结束。 |
+| [miju_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_worker.rs) | 构建一次真实 miju Worker 并管理其生命周期。 |
+| [miju_monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_monitor.rs) | 接入分组，保留上游重启与整体结果语义。 |
+| [periodic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/periodic.rs) | 一个周期与一个异步操作，无须队列。 |
+| [cron_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/cron_worker.rs) | 直接通过 miju-cron backend 进行日历调度。 |
+| [bounded_queue_rounds](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/bounded_queue_rounds.rs) | 进阶：有界接纳、重叠策略、最终回执与排队任务取消。 |
+| [http](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/http.rs) | 提供业务路由，绑定后就绪，等待实际释放。 |
+| [websocket](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/websocket.rs) | 101 前接纳，保留升级责任，限制会话关闭时间。 |
+| [udp](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/udp.rs) | 丢弃过载，排空已接纳数据报。 |
 
 ## 工作原理
 
@@ -236,9 +236,9 @@ app.service_fn(Spec::new("counter").after(&store), move |ctx| async move {
 });
 ```
 
-启动前不取得任何资源，因此启动被拒绝时无须回滚，`StartError::into_app()` 可取回未启动的 `App`。在 `App` 之前构建的存储也可以同样移交：[共享资源示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/shared_resource.rs)在资源运行时登记其关闭动作，此前仍由调用方负责。忘记 `.after(&store)` 的服务每次调用 `get` 都会得到错误，与服务实际启动顺序无关。
+启动前不取得任何资源，因此启动被拒绝时无须回滚，`StartError::into_app()` 可取回未启动的 `App`。在 `App` 之前构建的存储也可以同样移交：[共享资源示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/shared_resource.rs)在资源运行时登记其关闭动作，此前仍由调用方负责。忘记 `.after(&store)` 的服务每次调用 `get` 都会得到错误，与服务实际启动顺序无关。
 
-多配置来源见 [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/configured_app/README.md)：默认值 → 显式 TOML → 应用环境变量 → CLI，解释各有效值的来源，再装配写文件的采样服务；服务在启动后打开输出文件，并在就绪前登记关闭动作。[watch 示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/watched_settings.rs)另行展示每轮持有一份不可变配置快照。两者都不进入库的依赖树。
+多配置来源见 [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/configured_app/README.md)：默认值 → 显式 TOML → 应用环境变量 → CLI，解释各有效值的来源，再装配写文件的采样服务；服务在启动后打开输出文件，并在就绪前登记关闭动作。[watch 示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/watched_settings.rs)另行展示每轮持有一份不可变配置快照。两者都不进入库的依赖树。
 
 ### 就绪与健康
 
@@ -297,7 +297,7 @@ assert!(report.is_success());
 
 以上操作都不设期限。需要时用 `tokio::time::timeout` 包装：超时只结束该次观察，不影响其他任何东西。`wait()` 超时后，`snapshot().outstanding()` 列出仍被持有的责任。最后一个 `AppHandle` 被丢弃时会请求停止。须保持运行时存活至报告产生；运行时先行消失时，`wait()` 返回 `Lost`，不会返回报告。
 
-当前没有 Tokio 运行时或运行时缺少 time driver 时，`start()` 拒绝启动并交回 `App`。`run_until` 将停止来源的错误与最终报告一并保留。从 `#[tokio::main]` 返回时仍可能等待已开始的阻塞工作；运行时与进程退出策略由应用负责，[运行宿主示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/operational_host.rs)展示了明确的第二次信号退出。
+当前没有 Tokio 运行时或运行时缺少 time driver 时，`start()` 拒绝启动并交回 `App`。`run_until` 将停止来源的错误与最终报告一并保留。从 `#[tokio::main]` 返回时仍可能等待已开始的阻塞工作；运行时与进程退出策略由应用负责，[运行宿主示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/operational_host.rs)展示了明确的第二次信号退出。
 
 ## Cargo features
 
@@ -315,7 +315,7 @@ assert!(report.is_success());
 
 启用默认关闭的 `jni` feature 后，实现 `jni::AppFactory` 返回未启动的 `App`，通过一次 `jni::export!` 导出五个 Java 静态方法。Java 声明与所有数值代码与 0.2 相同。JNI owner 为每代应用持有自己的 runtime，等待工作、清理及用户引用实际释放后才允许下一代；Java stop 超时（`-124`）只结束该次观察。
 
-工厂返回的 `App` 必须可安全同步析构；资源在启动后取得并以 `ctx.defer` 关闭时即满足此要求。完整的 Rust 装配、Java 声明与真实 UDP 调用见 [JNI 示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/jni/README.md)。
+工厂返回的 `App` 必须可安全同步析构；资源在启动后取得并以 `ctx.defer` 关闭时即满足此要求。完整的 Rust 装配、Java 声明与真实 UDP 调用见 [JNI 示例](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/jni/README.md)。
 
 ## 开发
 
@@ -330,4 +330,4 @@ CI 将编译、测试、格式、Clippy、文档及未使用依赖检查拆为�
 
 ## 许可证
 
-miju-services 采用 [MIT 许可证](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/LICENSE)。
+miju-services 采用 [MIT 许可证](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/LICENSE)。

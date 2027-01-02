@@ -1,7 +1,7 @@
 <!-- Also rendered as crate documentation: keep navigation file links absolute and pinned to this release. -->
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/nanfeng-labs/miju-services/v0.4.1/assets/miju-services-header.svg" alt="miju-services" width="560" />
+  <img src="https://raw.githubusercontent.com/nanfeng-labs/miju-services/v0.4.2/assets/miju-services-header.svg" alt="miju-services" width="560" />
 </p>
 
 <h1 align="center">miju-services</h1>
@@ -25,7 +25,7 @@
   <a href="https://www.rust-lang.org/">
     <img src="https://img.shields.io/badge/MSRV-1.89-orange.svg?logo=rust" alt="Rust 1.89 or newer" />
   </a>
-  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/LICENSE">
+  <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/LICENSE">
     <img src="https://img.shields.io/github/license/nanfeng-labs/miju-services" alt="MIT license" />
   </a>
 </div>
@@ -33,7 +33,7 @@
 <br />
 
 <div align="center">
-  English · <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/README.zh-CN.md">简体中文</a>
+  English · <a href="https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/README.zh-CN.md">简体中文</a>
 </div>
 
 <br />
@@ -66,11 +66,11 @@ A Rust service foundation built on [miju](https://github.com/nanfeng-labs/miju).
 
 Requires **Rust 1.89+** and a Tokio runtime with time enabled.
 
-The examples below use the `0.4.1` API. 0.3 is not source-compatible with 0.2; the [changelog](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/CHANGELOG.md) has a migration table.
+The examples below use the `0.4.2` API. 0.3 is not source-compatible with 0.2; the [changelog](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/CHANGELOG.md) has a migration table.
 
 ```toml
 [dependencies]
-miju-services = "0.4.1"
+miju-services = "0.4.2"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "signal"] }
 ```
 
@@ -135,7 +135,7 @@ app.run_until(tokio::signal::ctrl_c()).await?;
 # }
 ```
 
-The service is ready at the worker's real `Start`, which does not mean a remote backend is ready; a finite worker (`Spec::finite()`, for a finite schedule) is initialized only once its source is exhausted and it has drained. Jobs run inside the worker's stream, or as managed work of the service when the worker adds `.parallelize(seat.executor())`; either way the service drains only after every handler has finished, and a job miju has dispatched still runs if stop arrives first, unless the stream itself ends early (for example on a second backend error). Jobs on the executor occupy the service's capacity but are not limited by it, because miju has already taken them; limit them with miju's `.concurrency(n)`, and keep `n` below the capacity if the service has other work. Jobs a worker spawns with plain `tokio::spawn` are outside the service's scope. A backend failure fails the service; job errors are counted in `MijuStats` and do not. A Monitor is one grouped service whose restarts are recorded without failing the report by themselves. If a worker or monitor is still running handlers when its grace period expires, they are cut off: a durable backend redelivers the task after its orphan timeout, a memory or cron backend loses it, and the report says the service was forced. See [worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_worker.rs) and [monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_monitor.rs).
+The service is ready at the worker's real `Start`, which does not mean a remote backend is ready; a finite worker (`Spec::finite()`, for a finite schedule) is initialized only once its source is exhausted and it has drained. Jobs run inside the worker's stream, or as managed work of the service when the worker adds `.parallelize(seat.executor())`; either way the service drains only after every handler has finished, and a job miju has dispatched still runs if stop arrives first, unless the stream itself ends early (for example on a second backend error). Jobs on the executor occupy the service's capacity but are not limited by it, because miju has already taken them; limit them with miju's `.concurrency(n)`, and keep `n` below the capacity if the service has other work. Jobs a worker spawns with plain `tokio::spawn` are outside the service's scope. A backend failure fails the service; job errors are counted in `MijuStats` and do not. A Monitor is one grouped service whose restarts are recorded without failing the report by themselves. If a worker or monitor is still running handlers when its grace period expires, they are cut off: a durable backend redelivers the task after its orphan timeout, a memory or cron backend loses it, and the report says the service was forced. See [worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_worker.rs) and [monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_monitor.rs).
 
 For a simple polling operation, no queue is needed:
 
@@ -155,7 +155,7 @@ app.service("device-status", periodic::every(Duration::from_secs(5), || async {
 
 `every` waits one period after each round finishes; `.on_grid()` uses fixed slots and skips the ones a long round missed. If a round starts at second 0 and finishes at second 8 with a five-second period, the next start is second 13 or second 10, respectively. Rounds run one at a time inside the service, the first runs at once (`.first_after_period()` delays it), and a round's error is recorded before the next period (`.stop_on_error()` fails the service instead). There is no hidden retry. `every_with` passes each round a `Round` and keeps a concrete error type.
 
-Calendar work uses [miju-cron directly as a backend](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/cron_worker.rs). The advanced [bounded queue example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/bounded_queue_rounds.rs) adds application-owned admission, target overlap policy, and final receipts around miju execution. Its capacity covers queued plus running work; stop finishes taken jobs and cancels the rest. `MemoryStorage` itself is unbounded; limiting worker concurrency alone does not bound backlog.
+Calendar work uses [miju-cron directly as a backend](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/cron_worker.rs). The advanced [bounded queue example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/bounded_queue_rounds.rs) adds application-owned admission, target overlap policy, and final receipts around miju execution. Its capacity covers queued plus running work; stop finishes taken jobs and cancels the rest. `MemoryStorage` itself is unbounded; limiting worker concurrency alone does not bound backlog.
 
 ## Examples
 
@@ -165,22 +165,22 @@ Run `cargo run --example http` for `127.0.0.1:3000`, `websocket` for `ws://127.0
 
 | Example | Focus |
 | --- | --- |
-| [basic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/basic.rs) | Register a function and run until Ctrl-C. |
-| [shared_resource](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/shared_resource.rs) | Typed settings, a concrete `Service`, and a pre-built store handed over as a resource. |
-| [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/configured_app/README.md) | Multiple configuration sources, typed settings, centralized assembly, and file cleanup. |
-| [watched_settings](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/watched_settings.rs) | Immutable per-round snapshots and application-owned configuration updates. |
-| [startup_failure](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/startup_failure.rs) | Required initialization failure exits without a host signal. |
-| [managed_work](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/managed_work.rs) | Finite prerequisites and service-owned background work. |
-| [operational_host](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/operational_host.rs) | Observe failure from startup and choose an explicit second-signal policy. |
-| [embedded_runtime](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/embedded_runtime.rs) | A bounded wait, what is still owned, and the actual completion afterwards. |
-| [miju_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_worker.rs) | Construct a real miju worker once and manage its lifecycle. |
-| [miju_monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/miju_monitor.rs) | Attach a group with upstream restart and aggregate-result semantics. |
-| [periodic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/periodic.rs) | A period and one asynchronous operation, without a queue. |
-| [cron_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/cron_worker.rs) | Calendar scheduling directly through a miju-cron backend. |
-| [bounded_queue_rounds](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/bounded_queue_rounds.rs) | Advanced bounded admission, overlap, final receipts, and queued-job cancellation. |
-| [http](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/http.rs) | Supply business routes, bind before ready, and wait for actual release. |
-| [websocket](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/websocket.rs) | Admit before 101, retain upgrade responsibility, and bound session close. |
-| [udp](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/udp.rs) | Drop overload and drain accepted datagrams. |
+| [basic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/basic.rs) | Register a function and run until Ctrl-C. |
+| [shared_resource](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/shared_resource.rs) | Typed settings, a concrete `Service`, and a pre-built store handed over as a resource. |
+| [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/configured_app/README.md) | Multiple configuration sources, typed settings, centralized assembly, and file cleanup. |
+| [watched_settings](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/watched_settings.rs) | Immutable per-round snapshots and application-owned configuration updates. |
+| [startup_failure](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/startup_failure.rs) | Required initialization failure exits without a host signal. |
+| [managed_work](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/managed_work.rs) | Finite prerequisites and service-owned background work. |
+| [operational_host](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/operational_host.rs) | Observe failure from startup and choose an explicit second-signal policy. |
+| [embedded_runtime](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/embedded_runtime.rs) | A bounded wait, what is still owned, and the actual completion afterwards. |
+| [miju_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_worker.rs) | Construct a real miju worker once and manage its lifecycle. |
+| [miju_monitor](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/miju_monitor.rs) | Attach a group with upstream restart and aggregate-result semantics. |
+| [periodic](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/periodic.rs) | A period and one asynchronous operation, without a queue. |
+| [cron_worker](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/cron_worker.rs) | Calendar scheduling directly through a miju-cron backend. |
+| [bounded_queue_rounds](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/bounded_queue_rounds.rs) | Advanced bounded admission, overlap, final receipts, and queued-job cancellation. |
+| [http](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/http.rs) | Supply business routes, bind before ready, and wait for actual release. |
+| [websocket](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/websocket.rs) | Admit before 101, retain upgrade responsibility, and bound session close. |
+| [udp](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/udp.rs) | Drop overload and drain accepted datagrams. |
 
 ## How miju-services works
 
@@ -236,9 +236,9 @@ app.service_fn(Spec::new("counter").after(&store), move |ctx| async move {
 });
 ```
 
-Nothing is acquired before start, so a refused start has nothing to roll back, and `StartError::into_app()` returns the unstarted `App`. A store built before the `App` can be handed over the same way: the [shared resource example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/shared_resource.rs) registers its close when the resource runs, and until then the caller is still responsible for it. A service that forgets `.after(&store)` gets an error from `get` every time, whatever order services happened to start in.
+Nothing is acquired before start, so a refused start has nothing to roll back, and `StartError::into_app()` returns the unstarted `App`. A store built before the `App` can be handed over the same way: the [shared resource example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/shared_resource.rs) registers its close when the resource runs, and until then the caller is still responsible for it. A service that forgets `.after(&store)` gets an error from `get` every time, whatever order services happened to start in.
 
-For multiple configuration sources, see [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/configured_app/README.md). It loads Default → explicit TOML → application environment → CLI, explains the effective sources, then assembles a file-backed sampler that opens its output after start and registers the close before readiness. The separate [watch example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/watched_settings.rs) shows one immutable configuration snapshot per round. Both stay outside the library's dependency tree.
+For multiple configuration sources, see [configured_app](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/configured_app/README.md). It loads Default → explicit TOML → application environment → CLI, explains the effective sources, then assembles a file-backed sampler that opens its output after start and registers the close before readiness. The separate [watch example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/watched_settings.rs) shows one immutable configuration snapshot per round. Both stay outside the library's dependency tree.
 
 ### Readiness and health
 
@@ -297,7 +297,7 @@ assert!(report.is_success());
 
 None of these has a deadline. Bound any of them with `tokio::time::timeout`: an elapsed timeout ends that observation and nothing else. After a timed-out `wait()`, `snapshot().outstanding()` lists what is still held. Dropping the last `AppHandle` requests stop. Keep the runtime alive until the report; if it goes away first, `wait()` returns `Lost`, never a report.
 
-`start()` refuses, and hands the `App` back, when there is no current Tokio runtime or the runtime has no time driver. `run_until` keeps the stop source's error alongside the final report. Returning from `#[tokio::main]` can still wait for blocking work that has started; the application owns its runtime and its process-exit policy, as the [operational host example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/operational_host.rs) shows with an explicit second-signal exit.
+`start()` refuses, and hands the `App` back, when there is no current Tokio runtime or the runtime has no time driver. `run_until` keeps the stop source's error alongside the final report. Returning from `#[tokio::main]` can still wait for blocking work that has started; the application owns its runtime and its process-exit policy, as the [operational host example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/operational_host.rs) shows with an explicit second-signal exit.
 
 ## Cargo features
 
@@ -315,7 +315,7 @@ None of these has a deadline. Bound any of them with `tokio::time::timeout`: an 
 
 With the default-off `jni` feature, implement `jni::AppFactory` to return an unstarted `App` and invoke `jni::export!` once for five Java static methods. The Java declarations and every numeric code are the same as in 0.2. The JNI owner retains one runtime per generation until work, cleanup and user references have actually released; a Java stop timeout (`-124`) ends only that observation.
 
-The factory's `App` must be safe to drop synchronously, which it is when resources are acquired after start and closed with `ctx.defer`. See the [JNI example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/examples/jni/README.md) for Rust assembly, Java declarations and a real UDP caller.
+The factory's `App` must be safe to drop synchronously, which it is when resources are acquired after start and closed with `ctx.defer`. See the [JNI example](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/examples/jni/README.md) for Rust assembly, Java declarations and a real UDP caller.
 
 ## Development
 
@@ -330,4 +330,4 @@ CI runs separate check, test, format, Clippy, documentation, and unused-dependen
 
 ## License
 
-miju-services is licensed under the [MIT License](https://github.com/nanfeng-labs/miju-services/blob/v0.4.1/LICENSE).
+miju-services is licensed under the [MIT License](https://github.com/nanfeng-labs/miju-services/blob/v0.4.2/LICENSE).
