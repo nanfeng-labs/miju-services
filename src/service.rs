@@ -123,7 +123,11 @@ impl Context {
     pub fn ready(&self) {
         {
             let mut state = self.cell.state();
-            if self.cell.finite || self.is_stopping() || state.root.is_some() {
+            if self.cell.finite
+                || self.core.stop_requested()
+                || self.is_stopping()
+                || state.root.is_some()
+            {
                 return;
             }
             state.initialized = true;
@@ -135,10 +139,11 @@ impl Context {
     }
 
     /// Declare current health. Nothing is stopped or restarted because of it.
+    /// Calls after stop was requested, or after the root has returned, are ignored.
     pub fn set_health(&self, health: Health) {
         {
             let mut state = self.cell.state();
-            if self.is_stopping() || state.root.is_some() {
+            if self.core.stop_requested() || self.is_stopping() || state.root.is_some() {
                 return;
             }
             state.declared_health = true;
@@ -219,7 +224,8 @@ impl Context {
 
     /// Like [`defer`](Self::defer), with this action's own limit in place of the
     /// application's. It may be longer or shorter; `Duration::MAX` means no
-    /// limit.
+    /// limit, and `Duration::ZERO` expires immediately if the action is still
+    /// pending after its first poll.
     ///
     /// ```
     /// # use miju_services::{Context, Result};

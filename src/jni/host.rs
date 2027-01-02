@@ -134,7 +134,10 @@ impl Bridge {
     }
 
     pub(super) fn stop(&self, timeout_millis: i64) -> i32 {
-        let within = Duration::from_millis(timeout_millis.max(0) as u64);
+        let Ok(millis) = u64::try_from(timeout_millis) else {
+            return USAGE;
+        };
+        let within = Duration::from_millis(millis);
         let Some(deadline) = Instant::now().checked_add(within) else {
             return USAGE;
         };
@@ -379,8 +382,14 @@ impl Generation {
         state.first.get_or_insert(code);
         state.terminal = Some(code);
         state.phase = if code == 0 { IDLE } else { FAILED };
+        let displaced = if code == 0 && !state.error.is_empty() {
+            Some(std::mem::take(&mut state.error))
+        } else {
+            None
+        };
         state.reusable = true;
         drop(state);
+        drop(displaced);
         self.changed.notify_all();
     }
 

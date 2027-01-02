@@ -49,8 +49,12 @@ const RECENT_JOB_ERRORS: usize = 64;
 
 /// What a worker or monitor factory is given.
 ///
-/// `WorkerBuilder::new(&seat)` builds a worker with the identity the adapter
-/// controls. [`Seat::executor`] is an executor for miju's `parallelize`.
+/// For [`worker`], `WorkerBuilder::new(&seat)` builds a worker with the
+/// identity the adapter controls. For [`monitor`], build each registered
+/// worker with its own string name (for example, `WorkerBuilder::new("worker-a")`)
+/// instead of passing `&seat`, because `WorkerBuilder::new(&seat)` shares
+/// `Seat`'s single `WorkerContext` across workers. [`Seat::executor`] is an
+/// executor for miju's `parallelize`.
 #[derive(Clone)]
 pub struct Seat {
     name: Arc<str>,
@@ -335,7 +339,10 @@ where
 /// registered worker; a finite monitor is initialized when `run()` has
 /// returned successfully and the service has drained. A worker's failure can be delayed by its siblings; that
 /// is the Monitor's grouping. Register workers as separate services when each
-/// failure must stop the application at once.
+/// failure must stop the application at once. When registering workers inside
+/// the monitor, build each worker with its own name (for example,
+/// `WorkerBuilder::new("worker-a")`) instead of passing `&seat`, because
+/// `WorkerBuilder::new(&seat)` shares `Seat`'s single `WorkerContext`.
 pub fn monitor<F>(factory: F) -> MonitorService<F>
 where
     F: FnOnce(Seat) -> Monitor + Send + 'static,
