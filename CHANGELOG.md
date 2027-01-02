@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- fix: mark lost before emitting and contain driver tracing panics ([#55](https://github.com/nanfeng-labs/miju-services/pull/55))
+
 ## [0.4.0](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.0)
 
 - bump: to v0.4.0 ([#54](https://github.com/nanfeng-labs/miju-services/pull/54))
