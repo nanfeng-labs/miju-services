@@ -12,6 +12,8 @@
 //! action, termination and loss of the driver. It installs no subscriber.
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tracing")]
+use crate::contain::release_contained;
 use crate::{
     BoxError, cleanup,
     contain::drop_contained,
@@ -74,9 +76,11 @@ struct Guard(Arc<Core>);
 impl Drop for Guard {
     fn drop(&mut self) {
         if self.0.report.get().is_none() {
-            #[cfg(feature = "tracing")]
-            tracing::error!("lifecycle driver lost before the report; completion is unknown");
             self.0.mark_lost();
+            #[cfg(feature = "tracing")]
+            let _ = release_contained(|| {
+                tracing::error!("lifecycle driver lost before the report; completion is unknown");
+            });
         }
     }
 }
@@ -144,7 +148,9 @@ impl Driver {
             if self.core.stop_requested() {
                 #[cfg(feature = "tracing")]
                 if !std::mem::replace(&mut self.stop_emitted, true) {
-                    tracing::info!("application stopping");
+                    let _ = release_contained(|| {
+                        tracing::info!("application stopping");
+                    });
                 }
                 self.stop_pass(now);
             } else {
@@ -178,13 +184,15 @@ impl Driver {
             };
             #[cfg(feature = "tracing")]
             if !report.is_success() {
-                tracing::warn!(
-                    service = %report.service,
-                    cleanup = %report.name,
-                    error = ?report.error,
-                    panic = ?report.panic,
-                    "cleanup action failed",
-                );
+                let _ = release_contained(|| {
+                    tracing::warn!(
+                        service = %report.service,
+                        cleanup = %report.name,
+                        error = ?report.error,
+                        panic = ?report.panic,
+                        "cleanup action failed",
+                    );
+                });
             }
             reports.push(report.clone());
             self.core.cleanup.finish(report);
@@ -201,12 +209,12 @@ impl Driver {
             elapsed: self.core.started.elapsed(),
         });
         #[cfg(feature = "tracing")]
-        tracing::info!(
-            success = report.is_success(),
-            elapsed = ?report.elapsed,
-            "application terminated",
-        );
+        let (success, elapsed) = (report.is_success(), report.elapsed);
         let _ = self.core.report.set(report);
+        #[cfg(feature = "tracing")]
+        let _ = release_contained(|| {
+            tracing::info!(success, ?elapsed, "application terminated");
+        });
         self.core.published.send_modify(|published| {
             published.status.phase = Phase::Terminated;
             published.status.ready = false;
@@ -285,12 +293,14 @@ impl Driver {
             #[cfg(feature = "tracing")]
             for failure in not_emitted {
                 slot.failures_emitted += 1;
-                tracing::warn!(
-                    service = %slot.cell.name,
-                    required = slot.cell.required,
-                    ?failure,
-                    "service failure recorded",
-                );
+                let _ = release_contained(|| {
+                    tracing::warn!(
+                        service = %slot.cell.name,
+                        required = slot.cell.required,
+                        ?failure,
+                        "service failure recorded",
+                    );
+                });
             }
             if !failed {
                 continue;
@@ -361,12 +371,14 @@ impl Driver {
                 // Without the lock: a subscriber may take a snapshot.
                 #[cfg(feature = "tracing")]
                 if release_panic {
-                    tracing::warn!(
-                        service = %slot.cell.name,
-                        required = slot.cell.required,
-                        failure = ?Failure::ReleasePanic,
-                        "service failure recorded",
-                    );
+                    let _ = release_contained(|| {
+                        tracing::warn!(
+                            service = %slot.cell.name,
+                            required = slot.cell.required,
+                            failure = ?Failure::ReleasePanic,
+                            "service failure recorded",
+                        );
+                    });
                 }
                 slot.cell.scope.close();
             }
@@ -401,11 +413,13 @@ impl Driver {
             {
                 slot.abort_sent = true;
                 #[cfg(feature = "tracing")]
-                tracing::warn!(
-                    service = %slot.cell.name,
-                    outstanding = slot.cell.scope.count(),
-                    "stop grace expired; aborting what can be aborted, release still pending",
-                );
+                let _ = release_contained(|| {
+                    tracing::warn!(
+                        service = %slot.cell.name,
+                        outstanding = slot.cell.scope.count(),
+                        "stop grace expired; aborting what can be aborted, release still pending",
+                    );
+                });
                 slot.cell.scope.abort();
             }
         }

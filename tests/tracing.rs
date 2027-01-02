@@ -302,3 +302,180 @@ fn a_subscriber_can_take_a_snapshot_when_a_failure_is_recorded() {
         assert!(event.fields.contains(failure), "{event:?}");
     }
 }
+
+#[test]
+fn losing_the_driver_marks_lost_before_emitting_and_contains_subscriber_panic() {
+    struct PanicOnLost {
+        observer: Arc<Mutex<Option<Observer>>>,
+        saw_lost_phase: Arc<Mutex<Option<miju_services::Phase>>>,
+    }
+
+    impl Subscriber for PanicOnLost {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = Fields {
+                message: String::new(),
+                fields: String::new(),
+            };
+            event.record(&mut fields);
+            if fields.message.starts_with("lifecycle driver lost") {
+                if let Some(observer) = &*self.observer.lock().unwrap() {
+                    *self.saw_lost_phase.lock().unwrap() = Some(observer.snapshot().status.phase);
+                }
+                panic!("subscriber panicked on lost event");
+            }
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let observer_slot = Arc::new(Mutex::new(None));
+    let saw_lost_phase = Arc::new(Mutex::new(None));
+    let subscriber = PanicOnLost {
+        observer: observer_slot.clone(),
+        saw_lost_phase: saw_lost_phase.clone(),
+    };
+    let _default = tracing::subscriber::set_default(subscriber);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let handle = runtime.block_on(async {
+        let mut app = App::new();
+        app.service_fn("resident", |ctx| async move {
+            ctx.ready();
+            ctx.stopping().await;
+            Ok(())
+        });
+        let handle = app.start().unwrap();
+        *observer_slot.lock().unwrap() = Some(handle.observer());
+        handle.ready().await.unwrap();
+        handle
+    });
+
+    // Dropping the runtime drops the driver task before any report exists.
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(runtime)));
+    assert!(
+        dropped.is_ok(),
+        "subscriber panic inside Guard::drop must not escape"
+    );
+    assert_eq!(
+        *saw_lost_phase.lock().unwrap(),
+        Some(miju_services::Phase::Lost),
+        "observer must already see Phase::Lost when the lost event is emitted"
+    );
+    assert_eq!(handle.status().phase, miju_services::Phase::Lost);
+
+    let check_wait = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    check_wait.block_on(async {
+        let waited = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+            .await
+            .expect("handle.wait() must not hang after subscriber panic in Guard::drop");
+        assert!(waited.is_err(), "expected DriverLost error");
+    });
+}
+
+#[test]
+fn panicking_subscriber_during_driver_events_does_not_abort_or_lose_report() {
+    struct PanicOnEvents(&'static [&'static str]);
+
+    impl Subscriber for PanicOnEvents {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut fields = Fields {
+                message: String::new(),
+                fields: String::new(),
+            };
+            event.record(&mut fields);
+            if self
+                .0
+                .iter()
+                .any(|prefix| fields.message.starts_with(prefix))
+            {
+                panic!("subscriber panicked on {}", fields.message);
+            }
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    // 1. Clean run with subscriber panicking on stopping and terminated events.
+    let _default = tracing::subscriber::set_default(PanicOnEvents(&[
+        "application stopping",
+        "application terminated",
+    ]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut app = App::new();
+        app.service_fn("resident", |ctx| async move {
+            ctx.ready();
+            ctx.stopping().await;
+            Ok(())
+        });
+        let handle = app.start().unwrap();
+        handle.ready().await.unwrap();
+        let report = tokio::time::timeout(Duration::from_secs(5), handle.shutdown())
+            .await
+            .expect("shutdown must not hang")
+            .expect("subscriber panic must not turn a clean run into DriverLost");
+        assert!(report.is_success());
+        assert_eq!(handle.status().phase, miju_services::Phase::Terminated);
+    });
+    drop(_default);
+
+    // 2. Failing run with subscriber panicking on every lifecycle event.
+    let _default = tracing::subscriber::set_default(PanicOnEvents(&[
+        "service failure recorded",
+        "application stopping",
+        "stop grace expired",
+        "cleanup action failed",
+        "application terminated",
+    ]));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::pause();
+        let mut app = App::new();
+        app.shutdown_grace(Duration::from_secs(1));
+        app.service_fn("broken", |ctx| async move {
+            ctx.defer("flush", async {
+                Err::<(), io::Error>(io::Error::other("flush failed"))
+            })?;
+            Err::<(), BoxError>(io::Error::other("broken on purpose").into())
+        });
+        app.service_fn("stubborn", |ctx| async move {
+            ctx.ready();
+            pending::<()>().await;
+            Ok(())
+        });
+        let handle = app.start().unwrap();
+        let report = tokio::time::timeout(Duration::from_secs(10), handle.wait())
+            .await
+            .expect("wait must not hang")
+            .expect("subscriber panics must not lose the report or abort");
+        assert!(!report.is_success());
+        assert_eq!(handle.status().phase, miju_services::Phase::Terminated);
+    });
+}
