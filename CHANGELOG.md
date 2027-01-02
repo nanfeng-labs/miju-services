@@ -2,7 +2,17 @@
 
 ## [Unreleased]
 
-- fix: harden JNI boundary, periodic stop\_on\_error, and stop guards ([#57](https://github.com/nanfeng-labs/miju-services/pull/57))
+## [0.4.2](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.2)
+
+- bump: to v0.4.2 ([#58](https://github.com/nanfeng-labs/miju-services/pull/58))
+
+### Fixes
+
+- Clear stale error strings on clean JNI finish, reject negative stop timeouts with `USAGE`, reject null and unpaired UTF-16 surrogate arguments in `native_start`, publish stats and return `RoundFailed` before computing the next deadline when `stop_on_error` is set, guard `ready`/`set_health` against global stop requests, and clarify `Seat`/monitor and `defer_within` documentation. ([#57](https://github.com/nanfeng-labs/miju-services/pull/57))
+
+### Dependencies
+
+- Require `miju` 0.4.2 (and `miju-cron` 0.4.2 in tests and examples), picking up the 0.4.2 core, middleware, and scheduler fixes, and record `cargo-vet` delta audits.
 
 ## [0.4.1](https://github.com/nanfeng-labs/miju-services/releases/tag/v0.4.1)
 
