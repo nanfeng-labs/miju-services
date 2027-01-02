@@ -677,3 +677,18 @@ fn a_required_failure_before_availability_is_named_as_such() {
         );
     }
 }
+
+#[test]
+fn negative_stop_timeout_returns_usage_and_clean_finish_clears_timeout_error() {
+    let (key, fixture) = fixture();
+    let bridge = bridge(Duration::from_secs(2));
+    assert_eq!(bridge.start(vec![key, "slow-cleanup".into()]), 0);
+    assert_eq!(bridge.stop(-1), USAGE);
+    assert_eq!(bridge.status(), RUNNING);
+
+    assert_eq!(bridge.stop(1), STOP_TIMED_OUT);
+    assert!(bridge.last_error().contains("timed out"));
+    fixture.cleanup_gate.add_permits(1);
+    until(|| bridge.status() == IDLE);
+    assert_eq!(bridge.last_error(), "");
+}

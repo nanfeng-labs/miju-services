@@ -18,6 +18,7 @@ const COLD: u8 = 0;
 const LOADING: u8 = 1;
 const READY: u8 = 2;
 const FAILED: u8 = 3;
+const USAGE: sys::jint = -64;
 const FAULT: sys::jint = -70;
 const PANICKED: sys::jint = -99;
 
@@ -278,6 +279,18 @@ impl Context {
         Ok(String::from_utf16_lossy(&utf16))
     }
 
+    fn strict_string(&self, value: sys::jstring) -> Result<Result<String, ()>, ()> {
+        if value.is_null() {
+            return Ok(Err(()));
+        }
+        let length = jni_call!(self, GetStringLength(value));
+        self.check()?;
+        let mut utf16 = vec![0; usize::try_from(length).map_err(|_| ())?];
+        jni_call!(self, GetStringRegion(value, 0, length, utf16.as_mut_ptr()));
+        self.check()?;
+        Ok(decode_utf16_strict(&utf16))
+    }
+
     fn new_string(&self, value: &str) -> Result<sys::jstring, ()> {
         let utf16: Vec<u16> = value.encode_utf16().collect();
         let length = sys::jsize::try_from(utf16.len()).map_err(|_| ())?;
@@ -439,6 +452,10 @@ fn native_methods() -> [sys::JNINativeMethod; 5] {
     ]
 }
 
+fn decode_utf16_strict(utf16: &[u16]) -> Result<String, ()> {
+    String::from_utf16(utf16).map_err(|_| ())
+}
+
 fn bridge() -> Result<&'static Bridge, ()> {
     if PHASE.load(Ordering::Acquire) != READY {
         return Err(());
@@ -507,15 +524,19 @@ unsafe extern "system" fn native_start(
     args: sys::jobjectArray,
 ) -> sys::jint {
     integer_boundary(raw, |env| {
+        let host = bridge()?;
         let mut arguments = Vec::new();
         if !args.is_null() {
             let length = env.array_length(args)?;
             for index in 0..length {
                 let argument = env.element(args, index)?;
-                arguments.push(env.string(argument.raw)?);
+                match env.strict_string(argument.raw)? {
+                    Ok(value) => arguments.push(value),
+                    Err(()) => return Ok(USAGE),
+                }
             }
         }
-        Ok(bridge()?.start(arguments))
+        Ok(host.start(arguments))
     })
 }
 
@@ -542,6 +563,16 @@ unsafe extern "system" fn native_version(raw: *mut sys::JNIEnv, _: sys::jclass) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_utf16_rejects_unpaired_surrogates() {
+        assert_eq!(
+            decode_utf16_strict(&[b'o' as u16, b'k' as u16]),
+            Ok("ok".into())
+        );
+        assert!(decode_utf16_strict(&[0xD800]).is_err());
+        assert!(decode_utf16_strict(&[0xDC00]).is_err());
+    }
 
     #[test]
     fn class_names_require_nonempty_slash_separated_components() {

@@ -228,6 +228,10 @@ where
             if let Err(error) = &result {
                 stats.failed = add(stats.failed, 1)?;
                 stats.last_error = Some(error.clone());
+                if self.stop_on_error {
+                    ctx.publish(Arc::new(stats));
+                    return Err(PeriodicError::RoundFailed(error.clone()));
+                }
             }
             if self.grid {
                 let elapsed = finished.saturating_duration_since(origin).as_nanos();
@@ -243,12 +247,6 @@ where
                     .ok_or(PeriodicError::Overflow)?;
             }
             ctx.publish(Arc::new(stats.clone()));
-
-            if let Err(error) = result
-                && self.stop_on_error
-            {
-                return Err(PeriodicError::RoundFailed(error));
-            }
         }
     }
 }
